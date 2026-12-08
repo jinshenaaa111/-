@@ -1,10 +1,61 @@
 # 锦囊妙计 — 三国杀一将成名桌面客户端
 
-![License](https://img.shields.io/github/license/Clarrycy/jinnangmiaoji) ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-lightgrey)
+![License](https://img.shields.io/github/license/jinshenaaa111/-) ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-lightgrey)
 
 一个窗口里开多个账号，每个标签一个隔离容器；官服和各渠道的入口、WeGame／Steam／哔哩哔哩等扫码登录都在标签上选；记住密码，重启恢复，后台更新。
 
 ![锦囊妙计：标签上的服名菜单，入口与扫码方式都在这里选](docs/main-window.jpg)
+
+## 斗地主真实匹配分插件（landlord-true-score）
+
+专门为斗地主做的真实匹配分 / 理论权重 / 胜率角标与统计插件。客户端里已经内置，也可以单独挂到网页版（见下方「单独挂到网页版」）。
+
+![禁将界面：每张武将卡上直接显示真实匹配分、理论权重与全服胜率](docs/landlord-badges.jpg)
+
+### 功能一览
+
+| 模块 | 作用 |
+|---|---|
+| 真实匹配分角标 | 卡片右上角显示后台实际用于匹配的隐藏分（真分），与面板展示分（显分）不一致时标红提醒；可勾选「仅显示真/显分不同」 |
+| 理论出场权重 | 卡片左上角显示官方 `FightLandlordProb` 权重，判断哪些将最容易被发出来、从而拉高或拉低池子均分 |
+| 全服胜率 | 内置 2026 年 11 月斗地主胜率表，卡片下方显示地主 / 农民胜率（区分二号位、三号位）；可切换普通班（国护+）/ 尖子班（前 500）/ 普通班（120+）三个榜单 |
+| 选将阶段角标 | 进入对局选将界面时无需提前打开禁将页，选将大卡上自动放大显示真实分与当前身份对应胜率；内置身份识别与学习，打几局后越认越准 |
+| 禁将列表排序 | 按真实分、地主胜率、农民胜率、理论权重的高→低 / 低→高共 8 种方式实时重排；「未拥有武将沉底」，只针对自己拥有的将调池子 |
+| 池子统计 | 统计当前方案下各分数段**开启数量**与**理论权重叠加**及占比，并给出开启均分、权重加权均分、理论总权重 |
+| 对手统计 | 按当前禁将方案统计**对手地主平均分 / 对手农民平均分**，附带匹配环境大字定级与最近对局明细 |
+| 方案联动 | 对手统计按禁将方案分桶保存（最多 30 套）：改禁将或换新池自动开新统计；没改将切回旧池自动恢复原数据，不会清零 |
+
+### 截图
+
+**禁将界面角标**：右上角绿色数字为真实匹配分，左上角为理论权重，卡片下方为地主 / 农民胜率。
+
+![禁将界面角标](docs/landlord-badges.jpg)
+
+**选将界面**：不用提前开禁将页，选将大卡上直接显示真实匹配分与对应当前身份的胜率。
+
+![选将界面角标](docs/landlord-select-general.png)
+
+**池子统计**：按真实匹配分从高到低列出每个分数段的开启数量、理论权重叠加与权重占比。
+
+![池子统计](docs/landlord-pool-stats.jpg)
+
+**对手统计**：当前禁将方案下的对手地主 / 农民平均分、综合均分大字定级（`≥8000` 黑暗阴森 / `>7000 且 <8000` 阴间匹配 / `≤7000` 虐素领域）与最近对局明细。当农民时只记对面地主，不会把队友算进对手。
+
+![对手统计](docs/landlord-opponent-stats.png)
+
+**设置**：角标开关、排序方式、胜率榜单切换、数据刷新与节点诊断都在这里。
+
+![设置](docs/landlord-settings.jpg)
+
+### 单独挂到网页版（Tampermonkey / Violentmonkey）
+
+插件是标准油猴脚本，不依赖客户端，任何能装油猴扩展的浏览器都能用：
+
+1. 浏览器安装 [Tampermonkey](https://www.tampermonkey.net/)（Chrome / Edge / Firefox 均可）。
+2. 打开油猴管理面板 →「添加新脚本」，把 [`scripts/landlord-true-score.user.js`](scripts/landlord-true-score.user.js) 的全部内容粘贴进去保存（或直接把文件拖进浏览器窗口）。
+3. 用浏览器打开网页版十周年 `https://web.sanguosha.com/10/pc/`，右下角出现「真实分」悬浮胶囊即生效。
+
+数据全部来自游戏自身的配置包（`Config.sgs` 里的 `FightLandlordConfig`、`AthleticsSeasonConf`、`GameGeneralConfig` 等），胜率表内置在脚本中，不需要观星或任何第三方服务；统计数据保存在油猴存储里。
 
 ## 快速开始
 
@@ -14,7 +65,7 @@
 
 1. 安装依赖
    ```bash
-   git clone https://github.com/Clarrycy/jinnangmiaoji.git && cd jinnangmiaoji && npm install
+   git clone https://github.com/jinshenaaa111/-.git && cd jinnangmiaoji && npm install
    ```
 2. 编译并运行
    ```bash
@@ -59,7 +110,9 @@ npx electron jinnangdai --remote-debugging-port=9333
 
 - `src/core/` 主进程与页面桥接（TypeScript）；`core/` 是编译产物，由 `scripts/build-ts.js` 生成
 - `src/core/chrome/` 标签栏、菜单、对话框引擎，与 `design/shell-harness.html` 共用同一份
-- `scripts/` 编译与打包；`tests/` 单元测试
+- `jinnangdai/payload/landlord-true-score.user.js` 斗地主真实匹配分插件（客户端内置版）；`scripts/landlord-true-score.user.js` 是同步副本，可直接挂到网页版油猴
+- `scripts/` 编译与打包（含 `pack-clean-share.js` 纯净分享版打包）；`tests/` 单元测试
+- `docs/` README 截图
 
 ## 贡献
 
