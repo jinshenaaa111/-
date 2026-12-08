@@ -47,7 +47,16 @@
 
 ![设置](docs/landlord-settings.jpg)
 
-### 单独挂到网页版（Tampermonkey / Violentmonkey）
+### 单独挂到网页版（方式一：直接装成 Chrome / Edge 扩展，免油猴）
+
+不需要安装 Tampermonkey，直接用浏览器加载扩展即可：
+
+1. 下载仓库里的 [`chrome-extension/`](chrome-extension/) 文件夹（或在 Releases 下载 `landlord-true-score-chrome-ext-v1.1.35.zip` 解压）。
+2. Chrome 打开 `chrome://extensions/`（Edge 打开 `edge://extensions/`），开启右上角 **开发者模式**。
+3. 点击 **加载已解压的扩展程序**，选中 `chrome-extension` 文件夹即可。
+4. 打开网页版十周年 `https://web.sanguosha.com/10/pc/`，右下角出现「真实分」悬浮胶囊即生效。
+
+### 单独挂到网页版（方式二：Tampermonkey / Violentmonkey）
 
 插件和统一登录器都是标准油猴脚本，不依赖客户端，安装 [Tampermonkey](https://www.tampermonkey.net/)（Chrome / Edge / Firefox 均可）后，直接点击下方按钮即可一键安装：
 
@@ -73,7 +82,7 @@
 
 1. 安装依赖
    ```bash
-   git clone https://github.com/jinshenaaa111/-.git && cd jinnangmiaoji && npm install
+   git clone https://github.com/jinshenaaa111/-.git jinnangmiaoji && cd jinnangmiaoji && npm install
    ```
 2. 编译并运行
    ```bash
@@ -118,7 +127,7 @@ npx electron jinnangdai --remote-debugging-port=9333
 
 - `src/core/` 主进程与页面桥接（TypeScript）；`core/` 是编译产物，由 `scripts/build-ts.js` 生成
 - `src/core/chrome/` 标签栏、菜单、对话框引擎，与 `design/shell-harness.html` 共用同一份
-- `jinnangdai/payload/landlord-true-score.user.js` 斗地主真实匹配分插件（客户端内置版）；`scripts/landlord-true-score.user.js` 是同步副本，可直接挂到网页版油猴
+- `jinnangdai/payload/landlord-true-score.user.js` 斗地主真实匹配分插件（客户端内置版）；`scripts/landlord-true-score.user.js` 是油猴同步副本；`chrome-extension/` 是免油猴的 Chrome / Edge 原生扩展包
 - `scripts/` 编译与打包（含 `pack-clean-share.js` 纯净分享版打包）；`tests/` 单元测试
 - `docs/` README 截图
 

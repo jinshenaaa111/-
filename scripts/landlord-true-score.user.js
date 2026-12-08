@@ -2,7 +2,7 @@
 // @name         斗地主真实匹配分角标
 // @namespace    jinnangmiaoji.landlord-true-score
 // @author       沉沦
-// @version      1.1.34
+// @version      1.1.35
 // @description  内置 2026年11月斗地主胜率表（支持切换普通班国护+ / 尖子班前500 / 普通班120+），展示真实匹配分、权重与胜率，支持排序、身份学习、将池分数权重统计与方案级对手均分统计
 // @match        https://web.sanguosha.com/10/pc/*
 // @match        *://web.sanguosha.com/10/pc/*
@@ -73,6 +73,9 @@
     opponentStats: safeGetJson(STORAGE_KEY_OPPONENT_STATS, null),
     opponentStatsByPlan: safeGetJson(STORAGE_KEY_OPPONENT_STATS_BY_PLAN, {}),
     battleRecordedSig: '',
+    lastRecordedMatchSig: '',
+    lastRecordedMatchAt: 0,
+    battleMissingSeatCount: 0,
     lastPoolSyncAt: 0,
     activeTab: 'settings', // 'settings' | 'pool' | 'opponents'
     loadedAt: 0,
@@ -2018,6 +2021,13 @@
       ...oppPair.map(p => p.entry.id).sort((a, b) => a - b),
     ].join(':');
 
+    // 防同一局内因牌桌弹窗/重绘触发短暂误判而重复计入（同阵容签名 3 分钟内不重复记录）
+    const nowMs = Date.now();
+    if (state.lastRecordedMatchSig === matchSig && (nowMs - state.lastRecordedMatchAt) < 180000) {
+      state.battleRecordedSig = matchSig;
+      return;
+    }
+
     const planSig = state.poolSnapshot ? state.poolSnapshot.planSig : '';
     const planLabel = state.poolSnapshot ? state.poolSnapshot.planLabel : '未打开禁将（默认池）';
     ensureOpponentStatsBucket(planSig, planLabel);
@@ -2058,6 +2068,8 @@
     if (stats.recent.length > 15) stats.recent.length = 15;
 
     state.battleRecordedSig = matchSig;
+    state.lastRecordedMatchSig = matchSig;
+    state.lastRecordedMatchAt = nowMs;
     persistOpponentStats(stats);
     updateControlPanel();
   }
@@ -2114,19 +2126,24 @@
       state.battleSeatRef = selfSeat || null;
     }
     if (!selfSeat) {
-      // 离开对局（回到大厅/禁将界面）：重置本局状态，等待下一局
+      // 离开对局（回到大厅/禁将界面）：连续 3 次未找到自己座位再重置，防止对局中动画/弹窗导致瞬间误重置
       if (state.inBattle || state.battleRecordedSig) {
-        state.inBattle = false;
-        state.battleRoleLearned = false;
-        state.battleSeatRef = null;
-        state.battleRecordedSig = '';
-        state.detectedRole = 'auto';
-        state.roleSource = '';
-        updateControlPanel();
+        state.battleMissingSeatCount = (state.battleMissingSeatCount || 0) + 1;
+        if (state.battleMissingSeatCount >= 3) {
+          state.inBattle = false;
+          state.battleRoleLearned = false;
+          state.battleSeatRef = null;
+          state.battleRecordedSig = '';
+          state.battleMissingSeatCount = 0;
+          state.detectedRole = 'auto';
+          state.roleSource = '';
+          updateControlPanel();
+        }
       }
       return;
     }
 
+    state.battleMissingSeatCount = 0;
     state.inBattle = true;
     if (!state.battleRoleLearned) {
       const feat = extractSeatFeatures(selfSeat);
@@ -3163,9 +3180,11 @@
           updateControlPanel();
         }
       }
-      // 只要还在选将界面，说明新一局尚未进入正式打牌
-      state.battleRoleLearned = false;
-      state.battleRecordedSig = '';
+      // 只要还在选将界面（且牌桌上没有已开打的自己座位），说明新一局尚未进入正式打牌
+      if (!state.inBattle || !isNodeAliveOnStage(state.battleSeatRef, stage)) {
+        state.battleRoleLearned = false;
+        state.battleRecordedSig = '';
+      }
     } else if (banRoots.length > 0) {
       // 回到禁将弹窗：重置上一局的临时身份
       if (state.detectedRole !== 'auto' || state.inBattle || state.battleRecordedSig) {

@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "斗地主真实匹配分角标",
+  "version": "1.1.35",
+  "description": "三国杀十周年斗地主真实匹配分、理论权重、全服胜率角标、池子统计与对手均分统计（作者：沉沦）",
+  "icons": {
+    "128": "icon-128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://web.sanguosha.com/*",
+        "*://*.sanguosha.com/*"
+      ],
+      "js": [
+        "landlord-true-score.user.js"
+      ],
+      "run_at": "document_idle",
+      "world": "MAIN",
+      "all_frames": true
+    }
+  ]
+}
