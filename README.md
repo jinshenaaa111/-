@@ -57,6 +57,8 @@
 
 数据全部来自游戏自身的配置包（`Config.sgs` 里的 `FightLandlordConfig`、`AthleticsSeasonConf`、`GameGeneralConfig` 等），胜率表内置在脚本中，不需要观星或任何第三方服务；统计数据保存在油猴存储里。
 
+<sub>插件由 沉沦 开发。</sub>
+
 ## 快速开始
 
 玩家：到 Releases 下载安装包（整理中）。
