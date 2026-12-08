@@ -2,7 +2,7 @@
 // @name         斗地主真实匹配分角标
 // @namespace    jinnangmiaoji.landlord-true-score
 // @author       沉沦
-// @version      1.1.35
+// @version      1.1.36
 // @description  内置 2026年11月斗地主胜率表（支持切换普通班国护+ / 尖子班前500 / 普通班120+），展示真实匹配分、权重与胜率，支持排序、身份学习、将池分数权重统计与方案级对手均分统计
 // @match        https://web.sanguosha.com/10/pc/*
 // @match        *://web.sanguosha.com/10/pc/*
@@ -1936,44 +1936,47 @@
 
     const selfSeatInfo = uniqueByKey.find(p => p.isSelf);
     const others = uniqueByKey.filter(p => !p.isSelf);
-    if (!selfSeatInfo || others.length < 2) return;
+    // 允许“我当农民且地主已亮将”时立刻记录（即便选将弹窗还在、自己或队友未选完就秒退也能记上）
+    if (others.length === 0) return;
 
     const oppPair = others.slice(0, 2);
-    const trio = [selfSeatInfo, ...oppPair];
+    const trio = selfSeatInfo ? [selfSeatInfo, ...oppPair] : oppPair;
 
     // 关键：严格只统计真正的“对手”——
-    // - 自己是地主 -> 两位农民都是对手（计入 farmerSeats，landlordSeat 必须为 null）
-    // - 自己是农民 -> 只有地主是对手（计入 landlordSeat，farmerSeats 必须为空，绝不把队友农民算进去！）
+    // - 自己是地主 -> 两位农民都是对手（计入 farmerSeats，landlordSeat 必须为 null，需等 2 个农民都亮将）
+    // - 自己是农民 -> 只有地主是对手（计入 landlordSeat，farmerSeats 必须为空，绝不把队友农民算进去！地主一亮将即可记录）
     let landlordSeat = null;
     let farmerSeats = [];
-    let selfRole = selfSeatInfo.role;
+    let selfRole = selfSeatInfo ? selfSeatInfo.role : state.detectedRole;
 
-    const figCounts = new Map();
-    let allHaveFig = true;
-    for (let i = 0; i < trio.length; i++) {
-      const fv = trio[i].figureVal;
-      if (fv === null || fv === undefined || fv === '' || fv === 0) {
-        allHaveFig = false;
-        break;
+    if (selfSeatInfo && oppPair.length >= 2) {
+      const figCounts = new Map();
+      let allHaveFig = true;
+      for (let i = 0; i < trio.length; i++) {
+        const fv = trio[i].figureVal;
+        if (fv === null || fv === undefined || fv === '' || fv === 0) {
+          allHaveFig = false;
+          break;
+        }
+        figCounts.set(fv, (figCounts.get(fv) || 0) + 1);
       }
-      figCounts.set(fv, (figCounts.get(fv) || 0) + 1);
-    }
-    if (allHaveFig && figCounts.size === 2) {
-      let soloFig = null;
-      for (const [fv, cnt] of figCounts.entries()) {
-        if (cnt === 1) soloFig = fv;
-      }
-      if (soloFig !== null) {
-        const lordNode = trio.find(p => p.figureVal === soloFig);
-        if (lordNode) {
-          if (lordNode.isSelf) {
-            selfRole = 'landlord';
-            landlordSeat = null;
-            farmerSeats = oppPair;
-          } else {
-            selfRole = 'farmer';
-            landlordSeat = lordNode;
-            farmerSeats = [];
+      if (allHaveFig && figCounts.size === 2) {
+        let soloFig = null;
+        for (const [fv, cnt] of figCounts.entries()) {
+          if (cnt === 1) soloFig = fv;
+        }
+        if (soloFig !== null) {
+          const lordNode = trio.find(p => p.figureVal === soloFig);
+          if (lordNode) {
+            if (lordNode.isSelf) {
+              selfRole = 'landlord';
+              landlordSeat = null;
+              farmerSeats = oppPair;
+            } else {
+              selfRole = 'farmer';
+              landlordSeat = lordNode;
+              farmerSeats = [];
+            }
           }
         }
       }
@@ -1985,6 +1988,7 @@
         selfRole = state.detectedRole;
       }
       if (selfRole === 'landlord') {
+        if (oppPair.length < 2) return;
         landlordSeat = null;
         farmerSeats = oppPair;
       } else if (selfRole === 'farmer') {
@@ -1993,9 +1997,19 @@
         if (explicitLord) {
           landlordSeat = explicitLord;
           farmerSeats = [];
-        } else if (explicitFarmer) {
+        } else if (explicitFarmer && oppPair.length >= 2) {
           landlordSeat = oppPair.find(p => p !== explicitFarmer) || null;
           farmerSeats = [];
+        } else if (oppPair.length === 1 && !explicitFarmer) {
+          // 选将阶段仅地主先亮将、队友未亮将时，若只有一个对手已亮将且非农民身份，判定为地主
+          const soloOpp = oppPair[0];
+          const selfFig = selfSeatInfo ? selfSeatInfo.figureVal : null;
+          if (selfFig && soloOpp.figureVal && soloOpp.figureVal !== selfFig) {
+            landlordSeat = soloOpp;
+            farmerSeats = [];
+          } else {
+            return;
+          }
         } else {
           return;
         }
@@ -2005,7 +2019,7 @@
           selfRole = 'farmer';
           landlordSeat = explicitLord;
           farmerSeats = [];
-        } else if (oppPair.every(p => p.role === 'farmer')) {
+        } else if (oppPair.length >= 2 && oppPair.every(p => p.role === 'farmer')) {
           selfRole = 'landlord';
           landlordSeat = null;
           farmerSeats = oppPair;
@@ -2015,11 +2029,11 @@
       }
     }
 
-    const matchSig = [
-      selfRole,
-      selfSeatInfo.entry.id,
-      ...oppPair.map(p => p.entry.id).sort((a, b) => a - b),
-    ].join(':');
+    // 签名基于「自己身份 + 对手武将 ID 列表」，避免选将阶段自己未亮将时签名与正式开局不一致导致重复记入
+    const oppIds = landlordSeat
+      ? [landlordSeat.entry.id]
+      : farmerSeats.map(p => p.entry.id).sort((a, b) => a - b);
+    const matchSig = [selfRole, ...oppIds].join(':');
 
     // 防同一局内因牌桌弹窗/重绘触发短暂误判而重复计入（同阵容签名 3 分钟内不重复记录）
     const nowMs = Date.now();
@@ -2117,7 +2131,9 @@
 
   function learnRoleInBattle(stage) {
     const now = Date.now();
-    if (now - state.lastBattleScanAt < 800) return;
+    // 尚未记录本局对手时高频扫描（250ms），避免开局秒退来不及计入；已记录后降频到 1200ms 省性能
+    const minGap = state.battleRecordedSig ? 1200 : 250;
+    if (now - state.lastBattleScanAt < minGap) return;
     state.lastBattleScanAt = now;
 
     let selfSeat = isNodeAliveOnStage(state.battleSeatRef, stage) ? state.battleSeatRef : null;
@@ -3180,8 +3196,16 @@
           updateControlPanel();
         }
       }
-      // 只要还在选将界面（且牌桌上没有已开打的自己座位），说明新一局尚未进入正式打牌
-      if (!state.inBattle || !isNodeAliveOnStage(state.battleSeatRef, stage)) {
+      // 选将阶段如果地主已亮将（例如当农民看到对面地主准备秒退），提前尝试记录对手
+      const selfSeatNow = isNodeAliveOnStage(state.battleSeatRef, stage)
+        ? state.battleSeatRef
+        : findSelfSeatNode(stage);
+      if (selfSeatNow) {
+        state.battleSeatRef = selfSeatNow;
+        if (!state.battleRecordedSig) {
+          recordBattleOpponents(stage, selfSeatNow);
+        }
+      } else {
         state.battleRoleLearned = false;
         state.battleRecordedSig = '';
       }
@@ -3207,7 +3231,8 @@
         state.matchedCards = 0;
         updateControlPanel();
       }
-      return false;
+      // 对局中尚未记录本局对手时保持高频轮询（280ms），防止开局秒退错过采集
+      return Boolean(state.inBattle && !state.battleRecordedSig);
     }
 
     const attachedNodes = new Set();
