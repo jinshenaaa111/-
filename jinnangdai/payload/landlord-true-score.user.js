@@ -2,7 +2,7 @@
 // @name         斗地主真实匹配分角标
 // @namespace    jinnangmiaoji.landlord-true-score
 // @author       沉沦
-// @version      1.1.36
+// @version      1.1.37
 // @description  内置 2026年11月斗地主胜率表（支持切换普通班国护+ / 尖子班前500 / 普通班120+），展示真实匹配分、权重与胜率，支持排序、身份学习、将池分数权重统计与方案级对手均分统计
 // @match        https://web.sanguosha.com/10/pc/*
 // @match        *://web.sanguosha.com/10/pc/*
@@ -3581,7 +3581,10 @@
 
     panel.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-        <b style="color:#ffd54f;">斗地主真实匹配分 + 统计</b>
+        <div style="display:flex;align-items:baseline;gap:6px;">
+          <b style="color:#ffd54f;">斗地主真实匹配分 + 统计</b>
+          <span style="font-size:10px;color:rgba(176,190,197,0.52);font-weight:normal;">by 沉沦</span>
+        </div>
         <span data-role="close" style="cursor:pointer;opacity:.75;padding:0 4px;">✕</span>
       </div>
       <div data-role="tabs" style="display:flex;gap:4px;margin-bottom:8px;">
