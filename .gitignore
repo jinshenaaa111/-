@@ -1,6 +1,14 @@
 node_modules/
 dist-series/
+dist-share/
+.trae/
 *.log
+*.xlsx
 .DS_Store
 # 官服登录页本地副本：官方素材，不入公开仓库；构建前 node scripts/fetch-landing-seed.js 生成
 core/landing-seed/
+# 其他无关本地实验目录
+three-cards-web/
+# 第三方闭源运行时大文件（仅本地打包用，不提交到公开源码仓库）
+jinnangdai/payload/jinnangdai.runtime.js
+jinnangdai/payload/daxiaochao.user.js

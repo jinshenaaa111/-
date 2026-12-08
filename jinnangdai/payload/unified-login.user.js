@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         统一登录器
 // @namespace    jinnangdai.wegame.standalone
-// @version      1.0.10
+// @version      1.0.12
 // @match        https://web.sanguosha.com/login/index.html*
 // @match        https://web.sanguosha.com/10/pc/index.php*
 // @match        https://web.sanguosha.com/10/pc/bilibiliWD_index.php*
@@ -72,7 +72,7 @@
  */
 (() => {
   'use strict';
-  const VERSION = '1.0.9';
+  const VERSION = '1.0.12';
   const ORIGIN = 'https://web.sanguosha.com';
   const SESSION_KEY = 'wegame.qq.session.v1';
   const HANDOFF_KEY = 'wegame.qq.handoff.v1';
@@ -3164,15 +3164,29 @@
     return a.grant;
   }
 
-  // NativeLogin.loginSuccess (official APK 1.0.314) uses at_expires seconds
-  // from receipt, minus one second, and saves ct for refresh_ct_proxy. The
-  // server's is_timeout response revokes renewal. Never invent an 8-hour lease.
+  // NativeLogin.loginSuccess subtracts one second from the receipt lifetime
+  // and saves ct for refresh_ct_proxy. APK 1.0.314 sent at_expires as a
+  // duration in seconds. Later receipts use that duration, an absolute unix
+  // time (seconds or milliseconds), or expires_in, either on the object or
+  // under data after code 0. is_timeout revokes renewal. Never invent a lease.
+  function tokenLifetime(raw) {
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n <= 1) return 0;
+    if (n < 1e9) return Date.now() + (n - 1) * 1000;
+    if (n < 1e12) return n * 1000 - 1000;
+    if (n < 1e14) return n - 1000;
+    return 0;
+  }
   function nativeSession(r) {
-    const seconds = Number(r.at_expires);
-    const atExpires = Number.isFinite(seconds) && seconds > 1 && seconds < 1e9 ?
-      Date.now() + (seconds - 1) * 1000 : 0;
+    const raw = r.at_expires != null && r.at_expires !== '' ? r.at_expires : r.expires_in;
     const ct = typeof r.ct === 'string' && r.ct.length <= 32768 ? r.ct : '';
-    return {atExpires, ct};
+    return {atExpires: tokenLifetime(raw), ct};
+  }
+  function renewalBody(r) {
+    const nested = r?.data;
+    if (nested && typeof nested === 'object' && !Array.isArray(nested) &&
+      (nested.access_token || nested.ct || nested.at_expires || nested.expires_in)) return nested;
+    return r;
   }
   async function refreshNative(a) {
     assert(a.wegame.ct, 'SAVED_SESSION_EXPIRED', 'restore');
@@ -3180,11 +3194,17 @@
       appid: CONFIG.wga_appid, app_key: CONFIG.wga_app_key, openid: a.wegame.openid, ct: a.wegame.ct
     });
     if (Object.hasOwn(r, 'code')) success(r, 'channel_restore');
-    assert(Number(r.is_timeout || 0) !== 1, 'SAVED_SESSION_EXPIRED', 'channel_restore');
-    assert(!r.openid || r.openid === a.wegame.openid, 'ACCOUNT_MISMATCH', 'channel_restore');
-    const auth = nativeSession(r);
+    const body = renewalBody(r);
+    // refresh_ct_proxy rejects a dead ct with {error:"error", error_description:"invalid client token"}.
+    // That is not a new success shape. Forget it and let the caller show a QR.
+    const rejected = body.error ?? r.error;
+    if (typeof rejected === 'string' && rejected.length > 0) throw failure('SAVED_SESSION_EXPIRED', 'channel_restore');
+    assert(Number((r.is_timeout ?? body.is_timeout) || 0) !== 1, 'SAVED_SESSION_EXPIRED', 'channel_restore');
+    const openid = r.openid || body.openid;
+    assert(!openid || openid === a.wegame.openid, 'ACCOUNT_MISMATCH', 'channel_restore');
+    const auth = nativeSession(body);
     assert(auth.ct && auth.atExpires > Date.now(), 'RESPONSE_SCHEMA_CHANGED', 'channel_restore');
-    a.wegame = {...a.wegame, ...fields(r, ['access_token'], 'channel_restore'), ...auth};
+    a.wegame = {...a.wegame, ...fields(body, ['access_token'], 'channel_restore'), ...auth};
     if (a.account) remember(a);
   }
   function remembered() {
@@ -3310,6 +3330,7 @@
     const facts = sessionFacts(saved);
     lifecycle('restore.begin', facts);
     busy = true; setProvidersBusy(true);
+    let rescan = null;
     try {
       await acquireLock();
       assert(!disposed, 'PAGE_CLOSED', 'restore');
@@ -3323,8 +3344,12 @@
     } catch (error) {
       lifecycle('restore.fail', {...facts, code: error?.message || 'LOGIN_FLOW_FAILED', stage: error?.stage || 'restore'});
       invalidateOnError(attempt, error);
-      if (!disposed) errorUI(error);
+      // A dead WeGame ct used to stay saved, so every open retried it and the QR never appeared.
+      if (!disposed && error?.message === 'SAVED_SESSION_EXPIRED' && error?.stage === 'channel_restore' &&
+        (saved.provider === 'qq' || saved.provider === 'wx')) rescan = saved.provider;
+      else if (!disposed) errorUI(error);
     } finally { unlock(); busy = false; setProvidersBusy(false); }
+    if (rescan) { microError = null; await start(rescan); }
   }
 
   function hideQR(a) {

@@ -81,10 +81,24 @@ function whenText(ms) {
 module.exports = function startMicroClient(config) {
   const channel = Object.freeze({ ...config });
   if (!/^[a-z0-9-]+$/.test(channel.id)) throw new Error("INVALID_MICRO_CHANNEL");
-  if (process.env.JND_NO_SHARED_CACHE !== "1") {
+  if (process.env.JND_NO_LANDING_PACK !== "1" || process.env.JND_SHARED_CACHE === "1") {
     try {
       electron_.protocol.registerSchemesAsPrivileged([{ scheme: "jnd-asset", privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true, bypassCSP: true } }]);
     } catch (_) {
+    }
+  }
+  if (process.env.JND_GPU_TUNE === "1") {
+    for (const sw of ["ignore-gpu-blocklist", "enable-gpu-rasterization"]) {
+      try {
+        app.commandLine.appendSwitch(sw);
+      } catch (_) {
+      }
+    }
+    if (process.platform === "win32") {
+      try {
+        app.commandLine.appendSwitch("use-angle", "d3d11");
+      } catch (_) {
+      }
     }
   }
   const profileSuffix = String(process.env.JND_MICRO_PROFILE || "").replace(/[^a-zA-Z0-9_-]/g, "");
@@ -169,11 +183,17 @@ module.exports = function startMicroClient(config) {
   const ASSET_HOSTS = /(^|\.)(sanguosha\.com|yokaverse\.com|4399ytzg2\.com|4399iw\d*\.com|iwan4399\.com)$/i;
   const ASSET_EXT = /\.(?:css|json|png|jpe?g|webp|gif|svg|atlas|sgs|bin|wasm|mp3|ogg|wav|m4a|ttf|otf|woff2?|fnt|ani|sk|skel|plist|txt|lh|ls|lmat|lm|lani|lav|ltc|lsani|ktx|pvr|astc|mp4)$/i;
   const ASSET_TYPES = /* @__PURE__ */ new Set(["image", "xhr", "fetch", "media", "font", "stylesheet", "other"]);
-  const SHARED_CACHE = process.env.JND_NO_SHARED_CACHE !== "1";
+  const SHARED_CACHE = process.env.JND_SHARED_CACHE === "1" && process.env.JND_NO_SHARED_CACHE !== "1";
+  const ASSET_SCHEME_ENABLED = SHARED_CACHE || process.env.JND_NO_LANDING_PACK !== "1";
+  const SHARED_ASSET_TIMEOUT_MS = 15e3;
   function isSharedAsset(url) {
     if (!ASSET_HOSTS.test(url.hostname)) return false;
     if (/\.php$|\/login\//i.test(url.pathname) || /api/i.test(url.hostname)) return false;
     return ASSET_EXT.test(url.pathname);
+  }
+  function hasLandingAsset(url) {
+    if (!landingPack?.has()) return false;
+    return Boolean(landingPack.hasAsset?.(url));
   }
   const LOGIN_API = /^https:\/\/web-login-api(?:test)?\.sanguosha\.com\//i;
   function installRequestHooks(session, loginStarted) {
@@ -187,17 +207,19 @@ module.exports = function startMicroClient(config) {
         callback({ cancel: true });
         return;
       }
-      if (!SHARED_CACHE || details.method !== "GET") {
+      if (!ASSET_SCHEME_ENABLED || details.method !== "GET") {
         callback({});
         return;
       }
       const localDocumentScript = details.resourceType === "script" && Boolean(landingPack && (landingPack.isDocumentScript(details.url, details.frame?.url || "") || landingPack.isDocumentScript(details.url, details.referrer || "")));
+      const localLandingAsset = !localDocumentScript && ASSET_TYPES.has(String(details.resourceType)) && hasLandingAsset(details.url);
       let url = null;
       try {
         url = new URL(details.url);
       } catch (_) {
       }
-      if (!localDocumentScript && (!url || !ASSET_TYPES.has(String(details.resourceType)) || !isSharedAsset(url))) {
+      const sharedAsset = SHARED_CACHE && Boolean(url && ASSET_TYPES.has(String(details.resourceType)) && isSharedAsset(url));
+      if (!localDocumentScript && !localLandingAsset && !sharedAsset) {
         callback({});
         return;
       }
@@ -208,6 +230,29 @@ module.exports = function startMicroClient(config) {
       }
       callback({ redirectURL: `jnd-asset://shared/${encodeURIComponent(details.url)}${from ? `?from=${encodeURIComponent(from)}` : ""}` });
     });
+  }
+  async function fetchSharedUpstream(original, headers) {
+    let lastError = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), SHARED_ASSET_TIMEOUT_MS);
+      try {
+        const upstream = await net.fetch(original, { method: "GET", headers, redirect: "follow", referrerPolicy: "unsafe-url", signal: controller.signal });
+        clearTimeout(timer);
+        if (upstream.status >= 500 && attempt === 0) {
+          try {
+            await upstream.body?.cancel?.();
+          } catch (_) {
+          }
+          continue;
+        }
+        return upstream;
+      } catch (error) {
+        clearTimeout(timer);
+        lastError = error;
+      }
+    }
+    throw lastError || new Error("SHARED_ASSET_FETCH_FAILED");
   }
   async function serveSharedAsset(request) {
     let original = "", from = "";
@@ -228,9 +273,11 @@ module.exports = function startMicroClient(config) {
     const local = landingPack?.serveAsset(original, request.headers.get("range"));
     if (local) return local;
     try {
-      const upstream = await net.fetch(original, { method: "GET", headers, redirect: "follow", referrerPolicy: "unsafe-url" });
+      const upstream = await fetchSharedUpstream(original, headers);
       const out = new Headers();
+      const decoded = Boolean(upstream.headers.get("content-encoding"));
       for (const key of ["content-type", "content-length", "content-range", "accept-ranges", "etag", "last-modified", "cache-control", "expires", "date"]) {
+        if (decoded && key === "content-length") continue;
         const value = upstream.headers.get(key);
         if (value) out.set(key, value);
       }
@@ -288,7 +335,7 @@ module.exports = function startMicroClient(config) {
       log,
       fetch: (url) => net.fetch(url, { headers: { referer: "https://web.sanguosha.com/" }, referrerPolicy: "unsafe-url", bypassCustomProtocolHandlers: true })
     });
-    if (!SHARED_CACHE) return;
+    if (!ASSET_SCHEME_ENABLED) return;
     normalizeUserAgent(electron_.session.defaultSession);
     electron_.protocol.handle("jnd-asset", serveSharedAsset);
   }
@@ -306,7 +353,7 @@ module.exports = function startMicroClient(config) {
   function configureSession(session) {
     if (configuredSessions.has(session)) return;
     configuredSessions.add(session);
-    if (SHARED_CACHE) {
+    if (ASSET_SCHEME_ENABLED) {
       try {
         if (!session.protocol.isProtocolHandled("jnd-asset")) session.protocol.handle("jnd-asset", serveSharedAsset);
       } catch (error) {
@@ -587,7 +634,8 @@ module.exports = function startMicroClient(config) {
         sandbox: false,
         nodeIntegration: false,
         nodeIntegrationInSubFrames: true,
-        backgroundThrottling: true,
+        // 游戏对局中切焦点/局部遮挡时不做渲染降帧，避免画面掉帧卡顿
+        backgroundThrottling: false,
         // 分区按槽位：槽 1 就是旧版单窗口的会话，老用户的登录态不丢
         partition: `persist:jinnangdai-${channel.id}-${slot}`
       }
@@ -603,7 +651,7 @@ module.exports = function startMicroClient(config) {
       view.setBackgroundColor("#fafafa");
     } catch (_) {
     }
-    if (process.env.JND_NO_VIEW_RADIUS !== "1") {
+    if (process.env.JND_NO_VIEW_RADIUS !== "1" && (process.platform !== "win32" || process.env.JND_VIEW_RADIUS === "1")) {
       try {
         if (typeof view.setBorderRadius === "function") view.setBorderRadius(FRAME.radius - 1);
       } catch (_) {
@@ -709,8 +757,10 @@ module.exports = function startMicroClient(config) {
       event.preventDefault();
       if (/^app:\/\/minimize/i.test(url)) tab.owner.win.minimize();
       else if (/^app:\/\/exitgame/i.test(url)) closeTab(tab.owner, tab.id, true);
-      else if (/^app:\/\/delcache/i.test(url)) contents.session.clearCache().catch((error) => log("clearCache failed", error));
-      else if (/^app:\/\/openurls\|/i.test(url)) {
+      else if (/^app:\/\/delcache/i.test(url)) {
+        contents.session.clearCache().catch((error) => log("clearCache failed", error));
+        electron_.session.defaultSession.clearCache().catch((error) => log("clearDefaultCache failed", error));
+      } else if (/^app:\/\/openurls\|/i.test(url)) {
         const target = url.slice(url.indexOf("|") + 1);
         if (/^https?:/i.test(target)) shell.openExternal(target).catch((error) => log("openExternal failed", error));
       } else if (/^app:\/\/loadgame:/i.test(url) && url.includes("|")) {
@@ -1435,14 +1485,25 @@ ${v.openToken}`;
         return false;
       }
     };
-    const client = { name: "客户端", current: displayVersion(shellInfo.current), latest: displayVersion(shellInfo.latest || shellInfo.current), state: "latest", progress: 0, checked, restart: true };
-    if (shellSt.phase === "ready") {
-      client.state = "ready";
-      client.current = displayVersion(shellSt.version || shellInfo.latest);
-    } else if (shellSt.phase === "downloading") {
-      client.state = "downloading";
-      client.progress = Number(shellSt.progress) || 0;
-    } else if (shellInfo.outdated && shellInfo.asar && newer(shellInfo.latest, shellInfo.current)) client.state = "available";
+    const shellSelfUpdateEnabled = channel.allowShellSelfUpdate !== false;
+    const client = {
+      name: "客户端",
+      current: displayVersion(shellInfo.current),
+      latest: shellSelfUpdateEnabled ? displayVersion(shellInfo.latest || shellInfo.current) : displayVersion(shellInfo.current),
+      state: "latest",
+      progress: 0,
+      checked,
+      restart: true
+    };
+    if (shellSelfUpdateEnabled) {
+      if (shellSt.phase === "ready") {
+        client.state = "ready";
+        client.current = displayVersion(shellSt.version || shellInfo.latest);
+      } else if (shellSt.phase === "downloading") {
+        client.state = "downloading";
+        client.progress = Number(shellSt.progress) || 0;
+      } else if (shellInfo.outdated && shellInfo.asar && newer(shellInfo.latest, shellInfo.current)) client.state = "available";
+    }
     const jnd = { name: "锦囊妙计", current: rt.currentVersion, latest: rt.targetVersion || rt.currentVersion, state: "latest", progress: 0, checked, restart: false };
     const rtNewer = newer(rt.targetVersion, rt.currentVersion);
     if (rt.phase === "ready" && rtNewer) {
@@ -1472,7 +1533,23 @@ ${v.openToken}`;
       }
       rows.push({ id: "daxiaochao", name: header.name || "小抄", version: componentHost.getState().components.daxiaochao?.current || xc.version, source: "https://sh-sgs.net/script/micro/", updateUrl: "manifest", date, enabled: !disabled.has("daxiaochao") });
     }
-    for (const m of pluginStore.list()) rows.push({ id: m.id, name: m.name, version: m.version, source: m.source, updateUrl: m.updateUrl || void 0, date: whenText(m.updatedAt), enabled: m.enabled });
+    const lts = componentHost.getStartupRecords()["landlord-true-score"];
+    if (lts && !removed.has("landlord-true-score")) {
+      const header = parseUserScriptHeader(lts.code || "");
+      let date = whenText(Number(lts.cachedAt) || 0);
+      if (!date) {
+        try {
+          date = whenText(fs.statSync(path.join(__dirname, "..", channel.id, "payload", "landlord-true-score.user.js")).mtimeMs);
+        } catch (_) {
+          date = "";
+        }
+      }
+      rows.push({ id: "landlord-true-score", name: header.name || "斗地主真实匹配分角标", version: componentHost.getState().components["landlord-true-score"]?.current || lts.version, source: "内置", note: "随程序内置，无需手动安装", builtin: true, date, enabled: !disabled.has("landlord-true-score") });
+    }
+    for (const m of pluginStore.list()) {
+      if (m.id === "landlord-true-score" && lts) continue;
+      rows.push({ id: m.id, name: m.name, version: m.version, source: m.source, updateUrl: m.updateUrl || void 0, date: whenText(m.updatedAt), enabled: m.enabled });
+    }
     return rows;
   }
   const pushPlugins = () => broadcast("jnd-chrome-data", "plugins", pluginRows());
@@ -1979,7 +2056,7 @@ ${v.openToken}`;
     ipcMain.on("jnd-chrome-plugin", (_event, msg) => {
       if (!msg) return;
       const id = String(msg.id || "");
-      if (id === "daxiaochao") {
+      if (id === "daxiaochao" || id === "landlord-true-score") {
         const s = readSettings();
         if (msg.type === "enable") {
           const set = new Set(s.disabledPlugins || []);
@@ -2031,6 +2108,11 @@ ${v.openToken}`;
         }
         if (msg.type === "download") {
           if (msg.name === "客户端") {
+            if (channel.allowShellSelfUpdate === false) {
+              broadcast("jnd-chrome-toast", "纯净分享版已禁用官方壳覆盖更新，以保护内置插件");
+              pushUpds();
+              return;
+            }
             const info = componentHost.getState().shell;
             if (info.asar) await shellUpdateHost.download({ ...info.asar, version: info.latest });
           } else await updateHost.downloadUpdate();
@@ -2312,6 +2394,7 @@ ${v.openToken}`;
     shellUpdateHost = createShellUpdateHost({
       log,
       net,
+      enabled: channel.allowShellSelfUpdate !== false,
       shellVersion: channel.shellVersion,
       stagingDirectory: path.join(app.getPath("userData"), "shell-update"),
       // 便携目录里本壳就是 resources/app.asar；源码直跑时 getAppPath 是目录，宿主会跳过换文件。
@@ -2357,6 +2440,13 @@ ${v.openToken}`;
     installIpc();
     installRecorderIpc();
     createWindow();
+    setTimeout(() => {
+      try {
+        const gpuStatus = app.getGPUFeatureStatus();
+        log("gpu-status", `webgl=${gpuStatus.webgl || "?"}`, `webgl2=${gpuStatus.webgl2 || "?"}`, `2d_canvas=${gpuStatus["2d_canvas"] || "?"}`, `raster=${gpuStatus.rasterization || "?"}`, `compositing=${gpuStatus.gpu_compositing || "?"}`);
+      } catch (_) {
+      }
+    }, 2e3).unref();
     setInterval(() => {
       try {
         const owners = /* @__PURE__ */ new Map();

@@ -422,6 +422,53 @@ test('expired tokens without renewal are removed; legacy lifetime is validated b
   h.storage.set(h.SESSION_KEY, legacy);
   assert.equal(h.remembered().account, 'game-account');
 });
+test('renewal accepts nested data, absolute expiry, and expires_in', async () => {
+  const absolute = Math.floor(Date.now() / 1000) + 3600;
+  const cases = [
+    {code: 0, data: {access_token: 'nested-at', ct: 'nested-ct', at_expires: 3600, is_timeout: 0}},
+    {access_token: 'absolute-at', ct: 'absolute-ct', at_expires: absolute, is_timeout: 0},
+    {code: 0, data: {access_token: 'expires-at', ct: 'expires-ct', expires_in: 3600}}
+  ];
+  for (const response of cases) {
+    const h = harness(d => loadResponse(d, JSON.stringify(response)));
+    const a = h.setup(); a.account = 'game-account';
+    a.wegame = {openid: 'owned-id', access_token: 'old-at', ct: 'old-ct', atExpires: 1, uid: 'rail', channel: '0'};
+    h.remember(a);
+    const before = Date.now();
+    await h.refreshNative(a);
+    const saved = h.remembered().wegame;
+    assert.notEqual(saved.access_token, 'old-at');
+    assert.notEqual(saved.ct, 'old-ct');
+    assert.ok(saved.atExpires >= before + 3590000);
+    h.clearAttempt();
+  }
+});
+test('nested timeout, foreign openid, and rejected code never replace the saved token', async () => {
+  for (const response of [
+    {code: 0, data: {is_timeout: 1, access_token: 'new', ct: 'new', at_expires: 60}},
+    {code: 0, data: {openid: 'foreign-id', access_token: 'new', ct: 'new', at_expires: 60}},
+    {code: 7, data: {access_token: 'new', ct: 'new', at_expires: 60}}
+  ]) {
+    const h = harness(d => loadResponse(d, JSON.stringify(response))), a = h.setup();
+    a.wegame = {openid: 'owned-id', access_token: 'old', ct: 'old-ct'};
+    await assert.rejects(h.refreshNative(a), /SAVED_SESSION_EXPIRED|ACCOUNT_MISMATCH|OFFICIAL_REJECTED_7/);
+    assert.equal(a.wegame.access_token, 'old');
+  }
+});
+test('invalid client token drops the saved WeGame session and requests a fresh QR', async () => {
+  const calls = [];
+  const h = harness(d => {
+    calls.push(new URL(d.url).hostname);
+    if (calls.length === 1) return loadResponse(d, JSON.stringify({
+      error: 'error', openid: 'owned-id', error_description: 'invalid client token'
+    }));
+    return loadResponse(d, '{}', {status: 503});
+  });
+  saveWeGame(h, 'qq', 1);
+  await h.resume();
+  assert.equal(h.remembered(), null);
+  assert.deepEqual(calls, ['m.wegame.com.cn', 'openmobile.qq.com']);
+});
 test('native timeout and account mismatch never replace the saved token', async () => {
   for (const response of [{is_timeout: 1}, {openid: 'foreign-id', ct: 'new', access_token: 'new', at_expires: 60}]) {
     const h = harness(d => loadResponse(d, JSON.stringify(response))), a = h.setup();

@@ -17,6 +17,7 @@ function sha256File(file) {
 function createShellUpdateHost(options) {
   const log = typeof options.log === "function" ? options.log : () => {
   };
+  const enabled = options.enabled !== false;
   const shellVersion = UpdateCore.normalizeVersion(options.shellVersion, "shellVersion");
   const directory = path.resolve(options.stagingDirectory);
   const pendingFile = path.join(directory, "pending.json");
@@ -33,6 +34,7 @@ function createShellUpdateHost(options) {
     }
   }
   function readPending() {
+    if (!enabled) return null;
     try {
       const pending = JSON.parse(fs.readFileSync(pendingFile, "utf8"));
       const file = path.join(directory, `app-${pending.sha256}.asar`);
@@ -228,6 +230,10 @@ function createShellUpdateHost(options) {
     });
   }
   async function download(entry) {
+    if (!enabled) {
+      log("shell update disabled: protecting bundled plugins");
+      return state;
+    }
     if (current) return current;
     if (state.phase === "ready") return state;
     if (!entry || !/^https:/i.test(String(entry.url || ""))) throw new Error("清单没有给出新版微端");
@@ -260,6 +266,7 @@ function createShellUpdateHost(options) {
     return current;
   }
   function applyOnQuit() {
+    if (!enabled) return false;
     const pending = readPending();
     if (!pending) return false;
     const asarPath = String(options.asarPath || "");

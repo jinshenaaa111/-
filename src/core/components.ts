@@ -35,6 +35,16 @@ const COMPONENTS = Object.freeze([
         || p === '/10/pc/index.php' || p === '/10/pc/bilibiliWD_index.php';
     },
   }),
+  Object.freeze({
+    id: 'landlord-true-score',
+    label: '斗地主真实匹配分角标',
+    file: 'landlord-true-score.user.js',
+    frame: 'game',
+    gm: true,
+    matches(url, channelMatches) {
+      return typeof channelMatches === 'function' ? channelMatches(url) : isOfficialGamePath(url);
+    },
+  }),
 ]);
 
 function componentById(id) {

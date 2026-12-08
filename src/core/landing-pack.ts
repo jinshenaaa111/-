@@ -73,6 +73,10 @@ function createLandingPack(opts: { dir: string; seedDir: string; log: (...args: 
     if (!pack) return null;
     return new Response(rewrite(pack.m.html, pack.m.bg), { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
   }
+  function hasAsset(url: string) {
+    if (!pack) return false;
+    return Boolean(pack.m.files[url.split(/[?#]/)[0]]);
+  }
   // 视频要支持 Range：媒体管线按段取
   function serveAsset(url: string, range: string | null): Response | null {
     if (!pack) return null;
@@ -137,7 +141,7 @@ function createLandingPack(opts: { dir: string; seedDir: string; log: (...args: 
     })();
     return refreshing;
   }
-  return { isDoc, isDocumentScript, serveDoc, serveAsset, noteBackground, refresh, has: () => Boolean(pack) };
+  return { isDoc, isDocumentScript, hasAsset, serveDoc, serveAsset, noteBackground, refresh, has: () => Boolean(pack) };
 }
 
 export = { createLandingPack, DOC_URL, rewrite, docAssets, cssAssets };

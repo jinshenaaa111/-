@@ -92,9 +92,20 @@ function whenText(ms: number) {
 export = function startMicroClient(config) {
   const channel = Object.freeze({ ...config });
   if (!/^[a-z0-9-]+$/.test(channel.id)) throw new Error('INVALID_MICRO_CHANNEL');
-  // 共享资源缓存的自定义协议：要在 app ready 前登记为 standard／secure／可被 fetch／跨源可用／可流式
+  // 本地登录页静态资源（landing-pack）与可选的跨容器共享缓存共用 jnd-asset:// 协议：
+  // 要在 app ready 前登记为 standard／secure／可被 fetch／跨源可用／可流式。
   /* 不开 crashReporter：10-20 开了之后 Crashpad 目录一直是空的，系统的 ReportCrash 也不再写 .ips，等于两头都没有；交给系统报告 */
-  if (process.env.JND_NO_SHARED_CACHE !== '1') { try { electron_.protocol.registerSchemesAsPrivileged([{ scheme: 'jnd-asset', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true, bypassCSP: true } }]); } catch (_) {} }
+  if (process.env.JND_NO_LANDING_PACK !== '1' || process.env.JND_SHARED_CACHE === '1') { try { electron_.protocol.registerSchemesAsPrivileged([{ scheme: 'jnd-asset', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true, bypassCSP: true } }]); } catch (_) {} }
+  // GPU 参数保持 Chromium 原生默认（与官方原版一致），避免在多显卡/虚拟显示驱动环境下强制开关导致退回软件渲染或纹理异常；
+  // 仅在显式设置 JND_GPU_TUNE=1 时才追加实验性开关。
+  if (process.env.JND_GPU_TUNE === '1') {
+    for (const sw of ['ignore-gpu-blocklist', 'enable-gpu-rasterization']) {
+      try { app.commandLine.appendSwitch(sw); } catch (_) {}
+    }
+    if (process.platform === 'win32') {
+      try { app.commandLine.appendSwitch('use-angle', 'd3d11'); } catch (_) {}
+    }
+  }
   // Electron 默认按 productName 选择 userData；同名渠道会共享进程锁。
   // 必须在申请锁、创建 session 和更新缓存之前设置渠道独立目录。旧目录保持原样。
   // 本机登录桩（JND_MICRO_TEST_ORIGIN）跑的壳用独立 userData，测试账号不进作者的账号簿。
@@ -160,10 +171,10 @@ export = function startMicroClient(config) {
   const entryByLabel = (label: string) => ENTRIES.find(e => e.label === label) || null;
   const entryUrl = entry => (TEST_ORIGIN ? `${TEST_ORIGIN}/login/x/index` : entry.entry);
 
-  // 跨容器共享的静态资源：每个账号容器是独立分区，各有各的 HTTP 缓存；新容器要把 main.min.js（9.8MB）和整套 res/ 重新下一遍，
-  // 本机实测 1MB/s 要黑屏一两分钟（作者 10-19 实机日志：新槽位登录后 2 分钟才 did-finish-load）。Chrome 一个 profile 一份缓存所以没这事。
-  // 做法：容器里静态资源的 GET 子资源请求（已知资源主机＋资源后缀）由 webRequest 重定向到 jnd-asset://，处理器用默认 session 的 net.fetch 取——
-  // 默认 session 的 HTTP 缓存就是所有容器共享的资源缓存；页面、接口、websocket 一概不碰。JND_NO_SHARED_CACHE=1 关掉做对照。
+  // 跨容器共享静态资源代理（默认关闭，JND_SHARED_CACHE=1 且未设 JND_NO_SHARED_CACHE=1 时启用）：
+  // 游戏内立绘/动画/配置等静态资源默认直连 Chromium 原生网络栈，避免 307 重定向到 jnd-asset:// 后因 Electron protocol.handle
+  // 不传递取消信号、压缩流 Content-Length 失配或主进程转发挂起导致对局立绘长期停留在「将」字。
+  // 官服登录页的 landing-pack 本地加速仍默认启用（仅命中登录页清单内的本地静态文件）。
   const ASSET_HOSTS = /(^|\.)(sanguosha\.com|yokaverse\.com|4399ytzg2\.com|4399iw\d*\.com|iwan4399\.com)$/i;
   // Keep game scripts on their original HTTPS origin. The official Laya loader
   // starts libs/workerloader.js with new Worker(); Chromium rejects cross-origin
@@ -174,11 +185,17 @@ export = function startMicroClient(config) {
   // The separate landing-document exception below preserves its local script load.
   const ASSET_EXT = /\.(?:css|json|png|jpe?g|webp|gif|svg|atlas|sgs|bin|wasm|mp3|ogg|wav|m4a|ttf|otf|woff2?|fnt|ani|sk|skel|plist|txt|lh|ls|lmat|lm|lani|lav|ltc|lsani|ktx|pvr|astc|mp4)$/i;
   const ASSET_TYPES = new Set(['image', 'xhr', 'fetch', 'media', 'font', 'stylesheet', 'other']);
-  const SHARED_CACHE = process.env.JND_NO_SHARED_CACHE !== '1';
+  const SHARED_CACHE = process.env.JND_SHARED_CACHE === '1' && process.env.JND_NO_SHARED_CACHE !== '1';
+  const ASSET_SCHEME_ENABLED = SHARED_CACHE || process.env.JND_NO_LANDING_PACK !== '1';
+  const SHARED_ASSET_TIMEOUT_MS = 15000;
   function isSharedAsset(url: URL) {
     if (!ASSET_HOSTS.test(url.hostname)) return false;
     if (/\.php$|\/login\//i.test(url.pathname) || /api/i.test(url.hostname)) return false;
     return ASSET_EXT.test(url.pathname);
+  }
+  function hasLandingAsset(url: string): boolean {
+    if (!landingPack?.has()) return false;
+    return Boolean(landingPack.hasAsset?.(url));
   }
   // webRequest 每个事件每个 session 只认最后一次注册的监听器：同一事件再注册会把前一个整个顶掉（10-19 起共享缓存就是这样被登录接口计时盖掉、从没生效）。
   // 所以 onBeforeRequest 只在这里注册一次，登录接口计时也并进来。
@@ -187,19 +204,41 @@ export = function startMicroClient(config) {
     session.webRequest.onBeforeRequest({ urls: ['https://*/*'] }, (details, callback) => {
       if (LOGIN_API.test(details.url)) { loginStarted.set(details.id, Date.now()); callback({}); return; }
       if (/\/img\/10th_tmp\/yjcm_n_ban\.png$/i.test(details.url)) { callback({ cancel: true }); return; } /* 落地页下载广告条的图：根本不加载（作者 10-20） */
-      if (!SHARED_CACHE || details.method !== 'GET') { callback({}); return; }
+      if (!ASSET_SCHEME_ENABLED || details.method !== 'GET') { callback({}); return; }
       const localDocumentScript = details.resourceType === 'script' && Boolean(landingPack && (
         landingPack.isDocumentScript(details.url, details.frame?.url || '') ||
         landingPack.isDocumentScript(details.url, details.referrer || '')
       ));
+      const localLandingAsset = !localDocumentScript && ASSET_TYPES.has(String(details.resourceType)) && hasLandingAsset(details.url);
       let url = null; try { url = new URL(details.url); } catch (_) {}
-      if (!localDocumentScript && (!url || !ASSET_TYPES.has(String(details.resourceType)) || !isSharedAsset(url))) { callback({}); return; }
+      const sharedAsset = SHARED_CACHE && Boolean(url && ASSET_TYPES.has(String(details.resourceType)) && isSharedAsset(url));
+      if (!localDocumentScript && !localLandingAsset && !sharedAsset) { callback({}); return; }
       /* 来源页随重定向带过去：jnd-asset 请求上的 Referer／referrer 不可靠（实测首个标签的背景视频请求拿不到），而官方 CDN 防盗链缺它就拒 */
       let from = details.referrer || ''; try { if (!from && details.frame?.url) from = new URL(details.frame.url).origin + '/'; } catch (_) {}
       callback({ redirectURL: `jnd-asset://shared/${encodeURIComponent(details.url)}${from ? `?from=${encodeURIComponent(from)}` : ''}` });
     });
   }
   // 处理器挂在每个容器 session 上（protocol.handle 只管默认 session），取数一律走默认 session 的 net.fetch
+  async function fetchSharedUpstream(original: string, headers: Headers) {
+    let lastError: any = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), SHARED_ASSET_TIMEOUT_MS);
+      try {
+        const upstream = await net.fetch(original, { method: 'GET', headers, redirect: 'follow', referrerPolicy: 'unsafe-url', signal: controller.signal });
+        clearTimeout(timer);
+        if (upstream.status >= 500 && attempt === 0) {
+          try { await upstream.body?.cancel?.(); } catch (_) {}
+          continue;
+        }
+        return upstream;
+      } catch (error) {
+        clearTimeout(timer);
+        lastError = error;
+      }
+    }
+    throw lastError || new Error('SHARED_ASSET_FETCH_FAILED');
+  }
   async function serveSharedAsset(request) {
     let original = '', from = '';
     try { const u = new URL(request.url); original = decodeURIComponent(u.pathname.replace(/^\/+/, '')); from = u.searchParams.get('from') || ''; } catch (_) {}
@@ -212,9 +251,15 @@ export = function startMicroClient(config) {
     if (referrer && /^https?:\/\/[\x21-\x7e]+$/.test(referrer)) headers.set('referer', referrer);
     const local = landingPack?.serveAsset(original, request.headers.get('range')); if (local) return local; /* 官服登录页的私有副本：本地磁盘直接出 */
     try {
-      const upstream = await net.fetch(original, { method: 'GET', headers, redirect: 'follow', referrerPolicy: 'unsafe-url' });
+      const upstream = await fetchSharedUpstream(original, headers);
       const out = new Headers();
-      for (const key of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified', 'cache-control', 'expires', 'date']) { const value = upstream.headers.get(key); if (value) out.set(key, value); }
+      // net.fetch 会自动解压 gzip/br/deflate 响应体；带 content-encoding 时不能把上游压缩态 content-length 原样透传给浏览器
+      const decoded = Boolean(upstream.headers.get('content-encoding'));
+      for (const key of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified', 'cache-control', 'expires', 'date']) {
+        if (decoded && key === 'content-length') continue;
+        const value = upstream.headers.get(key);
+        if (value) out.set(key, value);
+      }
       out.set('access-control-allow-origin', '*');
       return new Response(upstream.body, { status: upstream.status, statusText: upstream.statusText, headers: out });
     } catch (error) { log('shared asset fetch failed', original.slice(0, 120), 'referer=', referrer ? 'yes' : 'no', error?.message || error); return new Response('', { status: 502 }); }
@@ -248,7 +293,7 @@ export = function startMicroClient(config) {
       dir: path.join(app.getPath('userData'), 'landing-pack'), seedDir: path.join(__dirname, 'landing-seed'), log,
       fetch: url => net.fetch(url, { headers: { referer: 'https://web.sanguosha.com/' }, referrerPolicy: 'unsafe-url', bypassCustomProtocolHandlers: true } as any),
     });
-    if (!SHARED_CACHE) return;
+    if (!ASSET_SCHEME_ENABLED) return;
     normalizeUserAgent(electron_.session.defaultSession); /* 共享资源用默认 session 取：对站点同样呈现为普通 Chrome */
     electron_.protocol.handle('jnd-asset', serveSharedAsset);
   }
@@ -265,7 +310,7 @@ export = function startMicroClient(config) {
   function configureSession(session) {
     if (configuredSessions.has(session)) return;
     configuredSessions.add(session);
-    if (SHARED_CACHE) {
+    if (ASSET_SCHEME_ENABLED) {
       try { if (!session.protocol.isProtocolHandled('jnd-asset')) session.protocol.handle('jnd-asset', serveSharedAsset); } catch (error) { log('shared asset scheme failed', error?.message || error); }
     }
     normalizeUserAgent(session);
@@ -470,7 +515,8 @@ export = function startMicroClient(config) {
         sandbox: false,
         nodeIntegration: false,
         nodeIntegrationInSubFrames: true,
-        backgroundThrottling: true,
+        // 游戏对局中切焦点/局部遮挡时不做渲染降帧，避免画面掉帧卡顿
+        backgroundThrottling: false,
         // 分区按槽位：槽 1 就是旧版单窗口的会话，老用户的登录态不丢
         partition: `persist:jinnangdai-${channel.id}-${slot}`,
       },
@@ -483,8 +529,10 @@ export = function startMicroClient(config) {
     const { win } = record; // 建视图时用；之后一律走 tab.owner（标签可被拖进别的窗口）
     win.contentView.addChildView(view, 0); // 先垫底；引擎随后发 activate 才提到最上
     try { view.setBackgroundColor('#fafafa'); } catch (_) {} // 页面出第一帧前的底色：浅色（作者 10-21 否掉深色；三点加载层方案见 design/loading-options.html，待审）
-    // 圆角由视图裁（JND_NO_VIEW_RADIUS=1 可关掉做性能对照）
-    if (process.env.JND_NO_VIEW_RADIUS !== '1') { try { if (typeof view.setBorderRadius === 'function') view.setBorderRadius(FRAME.radius - 1); } catch (_) {} }
+    // Windows 上 WebGL 视图开启圆角裁剪会触发 DWM 离屏合成导致掉帧，默认仅非 Windows 或显式 JND_VIEW_RADIUS=1 时启用
+    if (process.env.JND_NO_VIEW_RADIUS !== '1' && (process.platform !== 'win32' || process.env.JND_VIEW_RADIUS === '1')) {
+      try { if (typeof view.setBorderRadius === 'function') view.setBorderRadius(FRAME.radius - 1); } catch (_) {}
+    }
     { const { width, height } = win.getContentBounds(); view.setBounds(viewportBounds(width, height, win.isFullScreen())); }
     if (uiSettings().muteNew) { contents.setAudioMuted(true); tab.muted = true; }
     configureSession(contents.session);
@@ -564,7 +612,10 @@ export = function startMicroClient(config) {
       event.preventDefault();
       if (/^app:\/\/minimize/i.test(url)) tab.owner.win.minimize();
       else if (/^app:\/\/exitgame/i.test(url)) closeTab(tab.owner, tab.id, true);
-      else if (/^app:\/\/delcache/i.test(url)) contents.session.clearCache().catch(error => log('clearCache failed', error));
+      else if (/^app:\/\/delcache/i.test(url)) {
+        contents.session.clearCache().catch(error => log('clearCache failed', error));
+        electron_.session.defaultSession.clearCache().catch(error => log('clearDefaultCache failed', error));
+      }
       else if (/^app:\/\/openurls\|/i.test(url)) {
         const target = url.slice(url.indexOf('|') + 1);
         if (/^https?:/i.test(target)) shell.openExternal(target).catch(error => log('openExternal failed', error));
@@ -1055,10 +1106,21 @@ export = function startMicroClient(config) {
     const checkedAt = Math.max(Number(comp.checkedAt) || 0, Number(rt.checkedAt) || 0);
     const checked = comp.checkError || rt.checkError ? '失败，无法连接更新服务器' : checkedAt ? whenText(checkedAt) : '尚未检查';
     const newer = (latest, current) => { try { return Boolean(latest) && UpdateCore.compareVersions(latest, current) > 0; } catch (_) { return false; } };
-    const client = { name: '客户端', current: displayVersion(shellInfo.current), latest: displayVersion(shellInfo.latest || shellInfo.current), state: 'latest', progress: 0, checked, restart: true };
-    if (shellSt.phase === 'ready') { client.state = 'ready'; client.current = displayVersion(shellSt.version || shellInfo.latest); }
-    else if (shellSt.phase === 'downloading') { client.state = 'downloading'; client.progress = Number(shellSt.progress) || 0; }
-    else if (shellInfo.outdated && shellInfo.asar && newer(shellInfo.latest, shellInfo.current)) client.state = 'available';
+    const shellSelfUpdateEnabled = channel.allowShellSelfUpdate !== false;
+    const client = {
+      name: '客户端',
+      current: displayVersion(shellInfo.current),
+      latest: shellSelfUpdateEnabled ? displayVersion(shellInfo.latest || shellInfo.current) : displayVersion(shellInfo.current),
+      state: 'latest',
+      progress: 0,
+      checked,
+      restart: true,
+    };
+    if (shellSelfUpdateEnabled) {
+      if (shellSt.phase === 'ready') { client.state = 'ready'; client.current = displayVersion(shellSt.version || shellInfo.latest); }
+      else if (shellSt.phase === 'downloading') { client.state = 'downloading'; client.progress = Number(shellSt.progress) || 0; }
+      else if (shellInfo.outdated && shellInfo.asar && newer(shellInfo.latest, shellInfo.current)) client.state = 'available';
+    }
     const jnd = { name: '锦囊妙计', current: rt.currentVersion, latest: rt.targetVersion || rt.currentVersion, state: 'latest', progress: 0, checked, restart: false };
     const rtNewer = newer(rt.targetVersion, rt.currentVersion);
     if (rt.phase === 'ready' && rtNewer) { jnd.state = 'ready'; jnd.current = rt.targetVersion; }
@@ -1079,7 +1141,17 @@ export = function startMicroClient(config) {
       if (!date) { try { date = whenText(fs.statSync(path.join(__dirname, '..', channel.id, 'payload', 'daxiaochao.user.js')).mtimeMs); } catch (_) { date = ''; } }
       rows.push({ id: 'daxiaochao', name: header.name || '小抄', version: componentHost.getState().components.daxiaochao?.current || xc.version, source: 'https://sh-sgs.net/script/micro/', updateUrl: 'manifest', date, enabled: !disabled.has('daxiaochao') });
     }
-    for (const m of pluginStore.list()) rows.push({ id: m.id, name: m.name, version: m.version, source: m.source, updateUrl: m.updateUrl || undefined, date: whenText(m.updatedAt), enabled: m.enabled });
+    const lts = componentHost.getStartupRecords()['landlord-true-score'];
+    if (lts && !removed.has('landlord-true-score')) {
+      const header = parseUserScriptHeader(lts.code || '');
+      let date = whenText(Number(lts.cachedAt) || 0);
+      if (!date) { try { date = whenText(fs.statSync(path.join(__dirname, '..', channel.id, 'payload', 'landlord-true-score.user.js')).mtimeMs); } catch (_) { date = ''; } }
+      rows.push({ id: 'landlord-true-score', name: header.name || '斗地主真实匹配分角标', version: componentHost.getState().components['landlord-true-score']?.current || lts.version, source: '内置', note: '随程序内置，无需手动安装', builtin: true, date, enabled: !disabled.has('landlord-true-score') });
+    }
+    for (const m of pluginStore.list()) {
+      if (m.id === 'landlord-true-score' && lts) continue;
+      rows.push({ id: m.id, name: m.name, version: m.version, source: m.source, updateUrl: m.updateUrl || undefined, date: whenText(m.updatedAt), enabled: m.enabled });
+    }
     return rows;
   }
   const pushPlugins = () => broadcast('jnd-chrome-data', 'plugins', pluginRows());
@@ -1450,7 +1522,7 @@ export = function startMicroClient(config) {
     ipcMain.on('jnd-chrome-plugin', (_event, msg) => {
       if (!msg) return;
       const id = String(msg.id || '');
-      if (id === 'daxiaochao') {
+      if (id === 'daxiaochao' || id === 'landlord-true-score') {
         const s = readSettings();
         if (msg.type === 'enable') { const set = new Set<string>(s.disabledPlugins || []); if (msg.enabled) set.delete(id); else set.add(id); writeSettings({ disabledPlugins: [...set] }); }
         else if (msg.type === 'remove') writeSettings({ removedPlugins: [...new Set([...(s.removedPlugins || []), id])] });
@@ -1495,7 +1567,15 @@ export = function startMicroClient(config) {
           return;
         }
         if (msg.type === 'download') {
-          if (msg.name === '客户端') { const info = componentHost.getState().shell; if (info.asar) await shellUpdateHost.download({ ...info.asar, version: info.latest }); }
+          if (msg.name === '客户端') {
+            if (channel.allowShellSelfUpdate === false) {
+              broadcast('jnd-chrome-toast', '纯净分享版已禁用官方壳覆盖更新，以保护内置插件');
+              pushUpds();
+              return;
+            }
+            const info = componentHost.getState().shell;
+            if (info.asar) await shellUpdateHost.download({ ...info.asar, version: info.latest });
+          }
           else await updateHost.downloadUpdate();
           pushUpds(); return;
         }
@@ -1705,6 +1785,7 @@ export = function startMicroClient(config) {
         resolveProxy: url => electron_.session.defaultSession.resolveProxy(url) }) });
     shellUpdateHost = createShellUpdateHost({
       log, net,
+      enabled: channel.allowShellSelfUpdate !== false,
       shellVersion: channel.shellVersion,
       stagingDirectory: path.join(app.getPath('userData'), 'shell-update'),
       // 便携目录里本壳就是 resources/app.asar；源码直跑时 getAppPath 是目录，宿主会跳过换文件。
@@ -1738,6 +1819,12 @@ export = function startMicroClient(config) {
     installSharedAssetScheme();
     installIpc(); installRecorderIpc();
     createWindow();
+    setTimeout(() => {
+      try {
+        const gpuStatus = app.getGPUFeatureStatus();
+        log('gpu-status', `webgl=${gpuStatus.webgl || '?'}`, `webgl2=${gpuStatus.webgl2 || '?'}`, `2d_canvas=${gpuStatus['2d_canvas'] || '?'}`, `raster=${gpuStatus.rasterization || '?'}`, `compositing=${gpuStatus.gpu_compositing || '?'}`);
+      } catch (_) {}
+    }, 2000).unref();
     // 性能证据：每 30 秒把各进程 CPU／内存写进日志（百分比是自上次采样以来的均值），标出是哪个标签的渲染器
     setInterval(() => {
       try {

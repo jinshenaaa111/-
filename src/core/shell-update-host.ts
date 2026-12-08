@@ -23,6 +23,7 @@ function sha256File(file) {
 
 function createShellUpdateHost(options) {
   const log = typeof options.log === 'function' ? options.log : () => {};
+  const enabled = options.enabled !== false;
   const shellVersion = UpdateCore.normalizeVersion(options.shellVersion, 'shellVersion');
   const directory = path.resolve(options.stagingDirectory);
   const pendingFile = path.join(directory, 'pending.json');
@@ -38,6 +39,7 @@ function createShellUpdateHost(options) {
   }
 
   function readPending() {
+    if (!enabled) return null;
     try {
       const pending = JSON.parse(fs.readFileSync(pendingFile, 'utf8'));
       const file = path.join(directory, `app-${pending.sha256}.asar`);
@@ -57,7 +59,8 @@ function createShellUpdateHost(options) {
     } catch (_) {}
   }
 
-  // 启动：上次已下好但没换成功（例如目录只读）→ 继续显示「重启后生效」；已生效的旧 pending 清理。
+  // 启动：若已禁用壳自更新，立即清理任何历史残留 pending，防止退出时误覆盖 app.asar；
+  // 否则恢复未生效的 pending 或清理已生效记录。
   const restored = readPending();
   if (restored) publish({ phase: 'ready', progress: 100, version: restored.version });
   else clearPending();
@@ -125,6 +128,10 @@ function createShellUpdateHost(options) {
   }
 
   async function download(entry) {
+    if (!enabled) {
+      log('shell update disabled: protecting bundled plugins');
+      return state;
+    }
     if (current) return current;
     if (state.phase === 'ready') return state;
     if (!entry || !/^https:/i.test(String(entry.url || ''))) throw new Error('清单没有给出新版微端');
@@ -154,6 +161,7 @@ function createShellUpdateHost(options) {
 
   // 退出时调用：生成并派出脱离的换文件脚本。只在 Windows 便携目录上生效。
   function applyOnQuit() {
+    if (!enabled) return false;
     const pending = readPending();
     if (!pending) return false;
     const asarPath = String(options.asarPath || '');

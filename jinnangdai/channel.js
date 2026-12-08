@@ -7,7 +7,9 @@ module.exports = Object.freeze({
   // 客户端版本：年份制数字 ＋ 英文代号（玩家看到的是「Zephyr 26.0.0」；更新清单与 asar 比对只认数字）
   shellVersion: "26.0.35",
   codename: "Zephyr",
-  seedVersion: "1.7.1",
+  seedVersion: "1.7.3",
+  // 纯净分享版内置自定义插件，禁止官方 shell.asar 自更新覆盖 resources/app.asar（组件与 runtime 仍正常更新）
+  allowShellSelfUpdate: false,
   title: "锦囊妙计",
   logName: "jinnangdai_launcher.log",
   entry: ENTRIES[0].entry,

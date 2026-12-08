@@ -68,6 +68,10 @@ function createLandingPack(opts) {
     if (!pack) return null;
     return new Response(rewrite(pack.m.html, pack.m.bg), { status: 200, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
   }
+  function hasAsset(url) {
+    if (!pack) return false;
+    return Boolean(pack.m.files[url.split(/[?#]/)[0]]);
+  }
   function serveAsset(url, range) {
     if (!pack) return null;
     const entry = pack.m.files[url.split(/[?#]/)[0]];
@@ -163,6 +167,6 @@ function createLandingPack(opts) {
     })();
     return refreshing;
   }
-  return { isDoc, isDocumentScript, serveDoc, serveAsset, noteBackground, refresh, has: () => Boolean(pack) };
+  return { isDoc, isDocumentScript, hasAsset, serveDoc, serveAsset, noteBackground, refresh, has: () => Boolean(pack) };
 }
 module.exports = { createLandingPack, DOC_URL, rewrite, docAssets, cssAssets };
