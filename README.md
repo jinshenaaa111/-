@@ -49,11 +49,17 @@
 
 ### 单独挂到网页版（Tampermonkey / Violentmonkey）
 
-插件是标准油猴脚本，不依赖客户端，任何能装油猴扩展的浏览器都能用：
+插件和统一登录器都是标准油猴脚本，不依赖客户端，安装 [Tampermonkey](https://www.tampermonkey.net/)（Chrome / Edge / Firefox 均可）后，直接点击下方按钮即可一键安装：
 
-1. 浏览器安装 [Tampermonkey](https://www.tampermonkey.net/)（Chrome / Edge / Firefox 均可）。
-2. 打开油猴管理面板 →「添加新脚本」，把 [`scripts/landlord-true-score.user.js`](scripts/landlord-true-score.user.js) 的全部内容粘贴进去保存（或直接把文件拖进浏览器窗口）。
-3. 用浏览器打开网页版十周年 `https://web.sanguosha.com/10/pc/`，右下角出现「真实分」悬浮胶囊即生效。
+| 脚本 | 作用 | GitHub 直链 | 国内加速 |
+|---|---|---|---|
+| **斗地主真实匹配分插件** | 禁将/选将角标、理论权重、胜率、池子与对手统计 | [![一键安装](https://img.shields.io/badge/一键安装-真实分插件-2ea44f?style=flat-square)](https://raw.githubusercontent.com/jinshenaaa111/-/main/scripts/landlord-true-score.user.js) | [![国内加速安装](https://img.shields.io/badge/国内加速-真实分插件-0969da?style=flat-square)](https://ghfast.top/https://raw.githubusercontent.com/jinshenaaa111/-/main/scripts/landlord-true-score.user.js) |
+| **统一登录器** | 在网页版登录页扫码登录 WeGame（QQ/微信）、Steam、bilibili 等渠道 | [![一键安装](https://img.shields.io/badge/一键安装-统一登录器-2ea44f?style=flat-square)](https://raw.githubusercontent.com/jinshenaaa111/-/main/jinnangdai/payload/unified-login.user.js) | [![国内加速安装](https://img.shields.io/badge/国内加速-统一登录器-0969da?style=flat-square)](https://ghfast.top/https://raw.githubusercontent.com/jinshenaaa111/-/main/jinnangdai/payload/unified-login.user.js) |
+
+**使用步骤**：
+
+1. 安装 [Tampermonkey](https://www.tampermonkey.net/) 后，点击上方对应按钮，篡改猴会自动弹出安装页，点「安装」即可（也可手动复制 [`scripts/landlord-true-score.user.js`](scripts/landlord-true-score.user.js) 或 [`jinnangdai/payload/unified-login.user.js`](jinnangdai/payload/unified-login.user.js) 到油猴中）。
+2. 用浏览器打开网页版登录页 `https://web.sanguosha.com/login/x/index`（如需 WeGame 等渠道登录，点右上角「统一登录器」扫码进入），进入游戏后右下角出现「真实分」悬浮胶囊即生效。
 
 数据全部来自游戏自身的配置包（`Config.sgs` 里的 `FightLandlordConfig`、`AthleticsSeasonConf`、`GameGeneralConfig` 等），胜率表内置在脚本中，不需要观星或任何第三方服务；统计数据保存在油猴存储里。
 
