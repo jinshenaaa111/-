@@ -27,9 +27,13 @@
 
 ### 截图
 
-**禁将界面角标**：右上角绿色数字为真实匹配分，左上角为理论权重，卡片下方为地主 / 农民胜率。
+**禁将界面角标**：右上角数字为真实匹配分，下方小块为理论权重，左下角为地主 / 农民胜率。
 
 ![禁将界面角标](docs/landlord-badges.jpg)
+
+**按真实匹配分排序（无视游戏内假分）**：选择「真实分从高到低 ↓」后，列表直接按后台真实匹配分（9000 → 8500 → 8000…）精准重排，无视游戏内右下角原有的假评分排序（例如图中真分 8500 但游戏内仅标 6 分的武将依然排在真分 8000 标 10 分的武将之前）。
+
+![按真实匹配分排序](docs/landlord-true-score-sort.png)
 
 **选将界面**：不用提前开禁将页，选将大卡上直接显示真实匹配分与对应当前身份的胜率。
 
@@ -51,7 +55,7 @@
 
 不需要安装 Tampermonkey，直接用浏览器加载扩展即可：
 
-1. 下载仓库里的 [`chrome-extension/`](chrome-extension/) 文件夹（或在 Releases 下载 `landlord-true-score-chrome-ext-v1.1.35.zip` 解压）。
+1. 下载仓库里的 [`chrome-extension/`](chrome-extension/) 文件夹（或在 Releases 下载 `landlord-true-score-chrome-ext-v1.1.37.zip` 解压）。
 2. Chrome 打开 `chrome://extensions/`（Edge 打开 `edge://extensions/`），开启右上角 **开发者模式**。
 3. 点击 **加载已解压的扩展程序**，选中 `chrome-extension` 文件夹即可。
 4. 打开网页版十周年 `https://web.sanguosha.com/10/pc/`，右下角出现「真实分」悬浮胶囊即生效。
