@@ -2,7 +2,7 @@
 // @name         斗地主真实匹配分角标
 // @namespace    jinnangmiaoji.landlord-true-score
 // @author       沉沦
-// @version      1.1.37
+// @version      1.1.38
 // @description  内置 2026年11月斗地主胜率表（支持切换普通班国护+ / 尖子班前500 / 普通班120+），展示真实匹配分、权重与胜率，支持排序、身份学习、将池分数权重统计与方案级对手均分统计
 // @match        https://web.sanguosha.com/10/pc/*
 // @match        *://web.sanguosha.com/10/pc/*
@@ -1899,11 +1899,13 @@
     if (seats.length < 3) return;
 
     // 斗地主固定 3 个座位（1 自己 + 2 他人）
+    // 注意：先保留全部 3 个座位的阵营/角色信息（即使某座位尚未亮将或暂无真分），
+    // 这样 3 人 figure（1 地主 vs 2 农民）分组在选将阶段也能 100% 精准锁出地主和农民！
     const parsed = [];
     for (let i = 0; i < seats.length; i++) {
       const s = seats[i];
       const entry = extractSeatGeneralEntry(s.node, s.seat);
-      if (!entry || !Number.isFinite(Number(entry.matchScore))) continue;
+      const validEntry = (entry && Number.isFinite(Number(entry.matchScore))) ? entry : null;
       const feat = extractSeatFeatures(s.node);
       let role = feat.directRole;
       if (role === 'auto') role = inferRoleFromSeatObj(s.seat);
@@ -1913,7 +1915,7 @@
       const seatIndex = seatObj && seatObj.index != null ? Number(seatObj.index) : null;
       parsed.push({
         isSelf: s.isSelf,
-        entry,
+        entry: validEntry,
         role,
         figureVal,
         fixedViewId,
@@ -1921,74 +1923,72 @@
       });
     }
 
-    // 去掉同座位重复节点（防止嵌套座位容器重复命中；注意不能只按武将 ID 去重，避免偶发重复或漏掉自己）
+    // 去掉同座位重复节点（防止嵌套座位容器重复命中）
     const uniqueByKey = [];
     const seenKeys = new Set();
     for (let i = 0; i < parsed.length; i++) {
       const p = parsed[i];
       const key = p.seatIndex !== null
         ? `${p.isSelf ? 'S' : 'O'}_idx_${p.seatIndex}`
-        : `${p.isSelf ? 'S' : 'O'}_${p.entry.id}`;
+        : (p.fixedViewId !== null
+          ? `${p.isSelf ? 'S' : 'O'}_vid_${p.fixedViewId}`
+          : `${p.isSelf ? 'S' : 'O'}_${p.entry ? p.entry.id : i}`);
       if (seenKeys.has(key)) continue;
       seenKeys.add(key);
       uniqueByKey.push(p);
     }
 
     const selfSeatInfo = uniqueByKey.find(p => p.isSelf);
-    const others = uniqueByKey.filter(p => !p.isSelf);
-    // 允许“我当农民且地主已亮将”时立刻记录（即便选将弹窗还在、自己或队友未选完就秒退也能记上）
-    if (others.length === 0) return;
+    const othersAll = uniqueByKey.filter(p => !p.isSelf);
+    if (!selfSeatInfo || othersAll.length < 2) return;
 
-    const oppPair = others.slice(0, 2);
-    const trio = selfSeatInfo ? [selfSeatInfo, ...oppPair] : oppPair;
+    const oppPair = othersAll.slice(0, 2);
+    const trio = [selfSeatInfo, ...oppPair];
 
     // 关键：严格只统计真正的“对手”——
-    // - 自己是地主 -> 两位农民都是对手（计入 farmerSeats，landlordSeat 必须为 null，需等 2 个农民都亮将）
-    // - 自己是农民 -> 只有地主是对手（计入 landlordSeat，farmerSeats 必须为空，绝不把队友农民算进去！地主一亮将即可记录）
+    // - 自己是地主 -> 两位农民都是对手（计入 farmerSeats，landlordSeat 必须为 null，需 2 个农民都已亮将且有真分）
+    // - 自己是农民 -> 只有地主是对手（计入 landlordSeat，farmerSeats 必须为空，绝不把队友农民算进去！地主一亮将有真分即可记录）
     let landlordSeat = null;
     let farmerSeats = [];
-    let selfRole = selfSeatInfo ? selfSeatInfo.role : state.detectedRole;
+    let selfRole = selfSeatInfo.role;
 
-    if (selfSeatInfo && oppPair.length >= 2) {
-      const figCounts = new Map();
-      let allHaveFig = true;
-      for (let i = 0; i < trio.length; i++) {
-        const fv = trio[i].figureVal;
-        if (fv === null || fv === undefined || fv === '' || fv === 0) {
-          allHaveFig = false;
-          break;
-        }
-        figCounts.set(fv, (figCounts.get(fv) || 0) + 1);
+    const figCounts = new Map();
+    let allHaveFig = true;
+    for (let i = 0; i < trio.length; i++) {
+      const fv = trio[i].figureVal;
+      if (fv === null || fv === undefined || fv === '' || fv === 0) {
+        allHaveFig = false;
+        break;
       }
-      if (allHaveFig && figCounts.size === 2) {
-        let soloFig = null;
-        for (const [fv, cnt] of figCounts.entries()) {
-          if (cnt === 1) soloFig = fv;
-        }
-        if (soloFig !== null) {
-          const lordNode = trio.find(p => p.figureVal === soloFig);
-          if (lordNode) {
-            if (lordNode.isSelf) {
-              selfRole = 'landlord';
-              landlordSeat = null;
-              farmerSeats = oppPair;
-            } else {
-              selfRole = 'farmer';
-              landlordSeat = lordNode;
-              farmerSeats = [];
-            }
+      figCounts.set(fv, (figCounts.get(fv) || 0) + 1);
+    }
+    if (allHaveFig && figCounts.size === 2) {
+      let soloFig = null;
+      for (const [fv, cnt] of figCounts.entries()) {
+        if (cnt === 1) soloFig = fv;
+      }
+      if (soloFig !== null) {
+        const lordNode = trio.find(p => p.figureVal === soloFig);
+        if (lordNode) {
+          if (lordNode.isSelf) {
+            selfRole = 'landlord';
+            landlordSeat = null;
+            farmerSeats = oppPair;
+          } else {
+            selfRole = 'farmer';
+            landlordSeat = lordNode;
+            farmerSeats = [];
           }
         }
       }
     }
 
-    // 兜底：走原有的视觉/已学习身份识别（注意：不再把 fixedViewId===1 当地主，因为 fixedViewId 是客户端视角座位编号，自己永远是 1！）
+    // 兜底：走原有的视觉/已学习身份识别（不把 fixedViewId===1 当地主，因为 fixedViewId 是客户端视角座位编号）
     if (!landlordSeat && farmerSeats.length === 0) {
       if (selfRole === 'auto' && (state.detectedRole === 'landlord' || state.detectedRole === 'farmer')) {
         selfRole = state.detectedRole;
       }
       if (selfRole === 'landlord') {
-        if (oppPair.length < 2) return;
         landlordSeat = null;
         farmerSeats = oppPair;
       } else if (selfRole === 'farmer') {
@@ -1997,21 +1997,18 @@
         if (explicitLord) {
           landlordSeat = explicitLord;
           farmerSeats = [];
-        } else if (explicitFarmer && oppPair.length >= 2) {
+        } else if (explicitFarmer) {
           landlordSeat = oppPair.find(p => p !== explicitFarmer) || null;
           farmerSeats = [];
-        } else if (oppPair.length === 1 && !explicitFarmer) {
-          // 选将阶段仅地主先亮将、队友未亮将时，若只有一个对手已亮将且非农民身份，判定为地主
-          const soloOpp = oppPair[0];
-          const selfFig = selfSeatInfo ? selfSeatInfo.figureVal : null;
-          if (selfFig && soloOpp.figureVal && soloOpp.figureVal !== selfFig) {
-            landlordSeat = soloOpp;
+        } else {
+          // 选将阶段仅地主先亮将、队友尚未亮将时：若恰好只有一个对手已亮将，判定该亮将者为地主
+          const revealedOpps = oppPair.filter(p => p.entry);
+          if (revealedOpps.length === 1) {
+            landlordSeat = revealedOpps[0];
             farmerSeats = [];
           } else {
             return;
           }
-        } else {
-          return;
         }
       } else {
         const explicitLord = oppPair.find(p => p.role === 'landlord');
@@ -2019,7 +2016,7 @@
           selfRole = 'farmer';
           landlordSeat = explicitLord;
           farmerSeats = [];
-        } else if (oppPair.length >= 2 && oppPair.every(p => p.role === 'farmer')) {
+        } else if (oppPair.every(p => p.role === 'farmer')) {
           selfRole = 'landlord';
           landlordSeat = null;
           farmerSeats = oppPair;
@@ -2027,6 +2024,15 @@
           return;
         }
       }
+    }
+
+    // 校验目标对手座位已亮将且具备有效真分
+    if (landlordSeat) {
+      if (!landlordSeat.entry) return;
+    } else if (farmerSeats.length >= 2) {
+      if (!farmerSeats.every(p => p.entry)) return;
+    } else {
+      return;
     }
 
     // 签名基于「自己身份 + 对手武将 ID 列表」，避免选将阶段自己未亮将时签名与正式开局不一致导致重复记入
@@ -2139,6 +2145,11 @@
     let selfSeat = isNodeAliveOnStage(state.battleSeatRef, stage) ? state.battleSeatRef : null;
     if (!selfSeat) {
       selfSeat = findSelfSeatNode(stage);
+      if (selfSeat && selfSeat !== state.battleSeatRef) {
+        // 检测到全新的牌桌座位实例，说明已进入新一局，立即重置上一局记录锁
+        state.battleRoleLearned = false;
+        state.battleRecordedSig = '';
+      }
       state.battleSeatRef = selfSeat || null;
     }
     if (!selfSeat) {
@@ -3197,10 +3208,17 @@
         }
       }
       // 选将阶段如果地主已亮将（例如当农民看到对面地主准备秒退），提前尝试记录对手
-      const selfSeatNow = isNodeAliveOnStage(state.battleSeatRef, stage)
-        ? state.battleSeatRef
+      const prevSeatRef = state.battleSeatRef;
+      const selfSeatNow = isNodeAliveOnStage(prevSeatRef, stage)
+        ? prevSeatRef
         : findSelfSeatNode(stage);
       if (selfSeatNow) {
+        // 如果座位节点换了新实例，或者自己还没选定武将（说明是全新一局选将弹窗），立即清除上一局的记录锁
+        const selfHasGeneral = Boolean(extractSeatGeneralEntry(selfSeatNow, selfSeatNow.seat));
+        if (selfSeatNow !== prevSeatRef || !selfHasGeneral) {
+          state.battleRoleLearned = false;
+          state.battleRecordedSig = '';
+        }
         state.battleSeatRef = selfSeatNow;
         if (!state.battleRecordedSig) {
           recordBattleOpponents(stage, selfSeatNow);
