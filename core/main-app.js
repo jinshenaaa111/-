@@ -1544,7 +1544,7 @@ ${v.openToken}`;
           date = "";
         }
       }
-      rows.push({ id: "landlord-true-score", name: header.name || "斗地主真实匹配分角标", version: componentHost.getState().components["landlord-true-score"]?.current || lts.version, source: "内置", note: "随程序内置，无需手动安装", builtin: true, date, enabled: !disabled.has("landlord-true-score") });
+      rows.push({ id: "landlord-true-score", name: header.name || "斗地主真实匹配分角标", version: componentHost.getState().components["landlord-true-score"]?.current || lts.version, source: "https://github.com/jinshenaaa111/-", updateUrl: "manifest", note: "随程序内置并支持自动更新", builtin: true, date, enabled: !disabled.has("landlord-true-score") });
     }
     for (const m of pluginStore.list()) {
       if (m.id === "landlord-true-score" && lts) continue;
@@ -2070,12 +2070,12 @@ ${v.openToken}`;
     });
     ipcMain.handle("jnd-chrome-plugin-check", async (_event, id) => {
       const key = String(id || "");
-      if (key === "daxiaochao") {
-        const before = componentHost.getState().components.daxiaochao?.current || "";
+      if (key === "daxiaochao" || key === "landlord-true-score") {
+        const before = componentHost.getState().components[key]?.current || "";
         await componentHost.checkManifest();
-        if (componentHost.getState().checkError) throw new Error("无法连接更新服务器");
-        const state = await componentHost.updateComponent("daxiaochao");
-        const c = state.components.daxiaochao;
+        if (key === "daxiaochao" && componentHost.getState().checkError) throw new Error("无法连接更新服务器");
+        const state = await componentHost.updateComponent(key);
+        const c = state.components[key];
         if (c?.error) throw new Error(String(c.error.message || c.error));
         pushPlugins();
         return { updated: c?.phase === "ready" && c.latest !== before, from: before, version: c?.latest || before };
@@ -2368,6 +2368,17 @@ ${v.openToken}`;
       cacheRoot: path.join(app.getPath("userData"), "component-cache"),
       // 清单按渠道分文件：组件相同，壳 asar（渠道配置与种子）不同。
       manifestUrl: `https://sh-sgs.net/script/micro/${channel.id}.json`,
+      // 斗地主真实匹配分角标走独立仓库清单（支持国内加速镜像回退，与官方源隔离）
+      extraManifestSources: [
+        {
+          ids: ["landlord-true-score"],
+          urls: [
+            "https://ghfast.top/https://raw.githubusercontent.com/jinshenaaa111/-/main/update-manifest.json",
+            "https://cdn.jsdelivr.net/gh/jinshenaaa111/-@main/update-manifest.json",
+            "https://raw.githubusercontent.com/jinshenaaa111/-/main/update-manifest.json"
+          ]
+        }
+      ],
       shellVersion: channel.shellVersion,
       log,
       components: COMPONENTS.map((component) => {

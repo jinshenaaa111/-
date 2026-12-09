@@ -34,9 +34,13 @@ function validateManifest(input, knownIds) {
     if (!SHA256_PATTERN.test(digest)) throw new Error(`components.${id}.sha256 无效`);
     const bytes = Number(entry.bytes);
     if (!Number.isSafeInteger(bytes) || bytes <= 0 || bytes > MAX_COMPONENT_BYTES) throw new Error(`components.${id}.bytes 无效`);
+    const fallbackUrls = Array.isArray(entry.fallbackUrls)
+      ? entry.fallbackUrls.map((u, idx) => httpsUrl(u, `components.${id}.fallbackUrls[${idx}]`))
+      : [];
     components[id] = Object.freeze({
       version: UpdateCore.normalizeVersion(entry.version, `components.${id}.version`),
       url: httpsUrl(entry.url, `components.${id}.url`),
+      fallbackUrls: Object.freeze(fallbackUrls),
       sha256: digest,
       bytes,
     });
@@ -66,6 +70,7 @@ async function createComponentUpdateHost(options) {
   const log = typeof options.log === 'function' ? options.log : () => {};
   const shellVersion = UpdateCore.normalizeVersion(options.shellVersion, 'shellVersion');
   const manifestUrl = options.manifestUrl || MANIFEST_URL;
+  const extraManifestSources = Array.isArray(options.extraManifestSources) ? options.extraManifestSources : [];
   const adapter: any = options.adapter || {};
   const fetchManifest = adapter.fetchManifest || (async url => {
     const body = await requestBuffer(`${url}${url.includes('?') ? '&' : '?'}t=${Date.now()}`, {
@@ -73,9 +78,21 @@ async function createComponentUpdateHost(options) {
     });
     return JSON.parse(body.toString('utf8'));
   });
-  const fetchComponent = adapter.fetchComponent || (async (entry, onProgress) => requestBuffer(entry.url, {
-    maxBytes: Math.min(MAX_COMPONENT_BYTES, entry.bytes + 1024), accept: 'application/javascript', timeoutMs: 30000, onProgress,
-  }));
+  const fetchComponent = adapter.fetchComponent || (async (entry, onProgress) => {
+    const urls = [entry.url, ...(Array.isArray(entry.fallbackUrls) ? entry.fallbackUrls : [])];
+    let lastError = null;
+    for (const url of urls) {
+      try {
+        return await requestBuffer(url, {
+          maxBytes: Math.min(MAX_COMPONENT_BYTES, entry.bytes + 1024), accept: 'application/javascript', timeoutMs: 30000, onProgress,
+        });
+      } catch (error) {
+        lastError = error;
+        log('component fetch mirror failed', url, error?.message || error);
+      }
+    }
+    throw lastError || new Error('下载组件失败');
+  });
 
   const stores = new Map();
   const records = new Map();
@@ -160,10 +177,41 @@ async function createComponentUpdateHost(options) {
     }
   }
 
+  async function fetchExtraManifests() {
+    const merged = {};
+    for (const source of extraManifestSources) {
+      const urls = Array.isArray(source?.urls) ? source.urls : (source?.url ? [source.url] : []);
+      const allowedIds = Array.isArray(source?.ids) && source.ids.length
+        ? source.ids.filter(id => stores.has(id))
+        : [...stores.keys()];
+      if (!urls.length || !allowedIds.length) continue;
+      let loaded = null;
+      let lastError = null;
+      for (const url of urls) {
+        try {
+          loaded = validateManifest(await fetchManifest(url), allowedIds);
+          break;
+        } catch (error) {
+          lastError = error;
+          log('extra manifest mirror failed', url, error?.message || error);
+        }
+      }
+      if (loaded) {
+        for (const [id, entry] of Object.entries(loaded.components)) {
+          merged[id] = entry;
+        }
+      } else if (lastError) {
+        log('extra manifest all mirrors failed', lastError?.message || lastError);
+      }
+    }
+    return merged;
+  }
+
   async function runCheck() {
     state.checking = true;
     state.checkError = null;
     publish();
+    let mergedComponents: Record<string, any> = {};
     try {
       const manifest = validateManifest(await fetchManifest(manifestUrl), [...stores.keys()]);
       lastManifest = manifest;
@@ -178,11 +226,22 @@ async function createComponentUpdateHost(options) {
         state.shell.required = Boolean(manifest.shell.minimum)
           && UpdateCore.compareVersions(manifest.shell.minimum, shellVersion) > 0;
       }
-      for (const [id, entry] of Object.entries(manifest.components)) await updateComponent(id, entry);
+      mergedComponents = { ...manifest.components };
     } catch (error) {
       state.checkedAt = Date.now();
       state.checkError = { code: error?.code || 'MANIFEST_FAILED', message: String(error?.message || error) };
       log('component manifest failed', state.checkError.message);
+    }
+    try {
+      const extraComponents = await fetchExtraManifests();
+      mergedComponents = { ...mergedComponents, ...extraComponents };
+      if (Object.keys(extraComponents).length > 0) {
+        lastManifest = {
+          ...(lastManifest || { schema: 1, publishedAt: new Date().toISOString(), shell: null }),
+          components: Object.freeze({ ...mergedComponents }),
+        };
+      }
+      for (const [id, entry] of Object.entries(mergedComponents)) await updateComponent(id, entry);
     } finally {
       state.checking = false;
       publish();

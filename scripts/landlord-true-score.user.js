@@ -2,7 +2,9 @@
 // @name         斗地主真实匹配分角标
 // @namespace    jinnangmiaoji.landlord-true-score
 // @author       沉沦
-// @version      1.1.39
+// @version      1.1.40
+// @updateURL    https://ghfast.top/https://raw.githubusercontent.com/jinshenaaa111/-/main/scripts/landlord-true-score.user.js
+// @downloadURL  https://ghfast.top/https://raw.githubusercontent.com/jinshenaaa111/-/main/scripts/landlord-true-score.user.js
 // @description  内置 2026年11月斗地主胜率表（支持切换普通班国护+ / 尖子班前500 / 普通班120+），展示真实匹配分、权重与胜率，支持排序、身份学习、将池分数权重统计与方案级对手均分统计
 // @match        https://web.sanguosha.com/10/pc/*
 // @match        *://web.sanguosha.com/10/pc/*
@@ -36,14 +38,10 @@
   const WINRATE_TAG_PREFIX = '__jnd_ddz_winrate_badge__';
   const PROB_TAG_PREFIX = '__jnd_ddz_prob_badge__';
   const STAGE_OVERLAY_NAME = '__jnd_ddz_stage_overlay__';
-  const IS_MOBILE_SHELL = Boolean(
-    window.__JND_ANDROID_APP__ ||
-    (typeof navigator !== 'undefined' && (navigator.maxTouchPoints > 0 || /Android|Mobile|iPhone|iPad/i.test(navigator.userAgent || ''))) ||
-    (typeof window !== 'undefined' && Math.min(window.innerWidth || 9999, window.innerHeight || 9999) <= 560)
-  );
-  const SCAN_INTERVAL_MS = IS_MOBILE_SHELL ? 420 : 280;
-  const SCAN_INTERVAL_IDLE_MS = IS_MOBILE_SHELL ? 2000 : 1500;
-  const STORAGE_KEY_PILL_POS = 'ddz_true_score_pill_pos_v1';
+  const SCAN_INTERVAL_MS = 350;
+  const SCAN_INTERVAL_IDLE_MS = 1800;
+  const SCAN_INTERVAL_BATTLE_DONE_MS = 2600;
+  const STORAGE_KEY_PANEL_POS = 'ddz_true_score_panel_pos_v1';
 
   const state = {
     enabled: safeGetBool(STORAGE_KEY_ENABLED, true),
@@ -67,6 +65,8 @@
     detectedRole: 'auto', // 'landlord' | 'farmer' | 'auto'（选将/对局阶段识别到的当前身份）
     roleSource: '',       // 识别来源说明
     inBattle: false,      // 是否处于正式对局牌桌中
+    battleMode: 'unknown', // 'ddz' | 'non_ddz' | 'unknown'（当前牌桌是否为斗地主模式）
+    battleModeReason: '',  // 模式判定依据
     battleRoleLearned: false, // 本局进游戏选完后是否已完成身份学习
     battleSeatRef: null,  // 当前对局缓存的自己座位节点引用，避免对局中反复全量遍历 Laya 舞台树
     lastBattleScanAt: 0,
@@ -1092,6 +1092,11 @@
       const cls = String((n.constructor && n.constructor.name) || '');
       const nm = String(n.name || '');
 
+      // 剪枝：对局牌桌底座/特效/手牌层内部不含禁将弹窗，且在非选将时无需深入遍历上千个战斗节点
+      if (/Effect|Particle|Spine|Skeleton|Animation|HandCard|PlayCard|Discard|BattleEffect/i.test(cls + ' ' + nm)) {
+        continue;
+      }
+
       const isBan =
         /AutoPrisonFightLordPoolWindow|FightLordPoolWindow|BanGeneral|GeneralBan|FightLord.*Ban|Landlord.*Ban/i.test(cls + ' ' + nm) ||
         /禁用武将数量|禁将方案|智能禁将|屏蔽武将|设置禁将/.test(txt);
@@ -1897,6 +1902,114 @@
     return 'auto';
   }
 
+  function detectIsDoudizhuMatch(stage, selfSeat, matchRoots) {
+    // 判定当前牌桌/选将是否属于「斗地主模式」：
+    // 1. 最可靠特征：斗地主固定 3 个有效座位；2v2 为 4 座位，身份/国战为 5/6/8 座位，1v1 为 2 座位
+    const seats = findBattleSeatNodes(stage, selfSeat);
+    if (seats.length > 0) {
+      const uniq = new Set();
+      for (let i = 0; i < seats.length; i++) {
+        const s = seats[i];
+        const so = s.seat || (s.node && s.node.seat) || null;
+        const idx = so && so.index != null ? Number(so.index) : null;
+        const vid = so && so.fixedViewId != null ? Number(so.fixedViewId) : null;
+        const k = idx !== null
+          ? `idx_${idx}`
+          : (vid !== null ? `vid_${vid}` : `node_${i}`);
+        uniq.add(k);
+      }
+      if (uniq.size >= 4) {
+        return { mode: 'non_ddz', reason: `座位数=${uniq.size}(非斗地主)` };
+      }
+      if (uniq.size === 2) {
+        return { mode: 'non_ddz', reason: '座位数=2(1v1)' };
+      }
+      if (uniq.size === 3) {
+        // 3 个座位时，再检查是否存在明确的非斗地主特征（如排位/2v2/国战/主公/忠臣/内奸/队友）
+        let nonDdzHit = '';
+        let ddzHit = '';
+        const roots = (matchRoots && matchRoots.length) ? matchRoots.concat([stage]) : [stage];
+        for (let r = 0; r < roots.length; r++) {
+          const root = roots[r];
+          if (!root) continue;
+          const stack = [root];
+          let visited = 0;
+          const limit = root === stage ? 1200 : 500;
+          while (stack.length && visited < limit) {
+            const n = stack.pop();
+            visited++;
+            if (!n || !n.visible || n.destroyed) continue;
+            if (isOwnOverlayNode(n)) continue;
+            const cls = String((n.constructor && n.constructor.name) || '');
+            const nm = String(n.name || '');
+            const txt = typeof n.text === 'string' ? n.text.trim() : '';
+            const skin = typeof n.skin === 'string' ? n.skin : '';
+            if (/FightLord|Landlord|DouDiZhu|Ddz/i.test(cls + ' ' + nm) || /dizhu|landlord|nongmin|farmer|ddz_/i.test(skin)) {
+              ddzHit = ddzHit || (cls || nm || 'ddz皮肤');
+            }
+            if (/^(?:地主|农民|抢地主|叫地主|不抢)$|抢地主|叫地主|等待地主|地主已选|斗地主/.test(txt)) {
+              ddzHit = ddzHit || txt.slice(0, 10);
+            }
+            if (/TwoVsTwo|2v2|Rank2v2|GuoZhan|ShenFen|Identity/i.test(cls + ' ' + nm)) {
+              nonDdzHit = cls || nm;
+              break;
+            }
+            if (/排位赛|2v2|2V2|暖色方|冷色方|队友选将|队友手牌|忠臣|内奸|反贼|国战|珠联璧合|双将/.test(txt)) {
+              nonDdzHit = txt.slice(0, 12);
+              break;
+            }
+            const ch = getChildren(n);
+            for (let j = 0; j < ch.length; j++) stack.push(ch[j]);
+          }
+          if (nonDdzHit) break;
+        }
+        if (nonDdzHit && !ddzHit) {
+          return { mode: 'non_ddz', reason: `非斗地主特征:${nonDdzHit}` };
+        }
+        return { mode: 'ddz', reason: ddzHit ? `3人+${ddzHit}` : '3人牌桌' };
+      }
+    }
+
+    // 2. 尚未拿到完整座位时（极早期选将弹窗）：按文本/类名/皮肤判别
+    const roots = (matchRoots && matchRoots.length) ? matchRoots.concat([stage]) : [stage];
+    let ddzHit = '';
+    let nonDdzHit = '';
+    for (let r = 0; r < roots.length; r++) {
+      const root = roots[r];
+      if (!root) continue;
+      const stack = [root];
+      let visited = 0;
+      const limit = root === stage ? 1400 : 600;
+      while (stack.length && visited < limit) {
+        const n = stack.pop();
+        visited++;
+        if (!n || !n.visible || n.destroyed) continue;
+        if (isOwnOverlayNode(n)) continue;
+        const cls = String((n.constructor && n.constructor.name) || '');
+        const nm = String(n.name || '');
+        const txt = typeof n.text === 'string' ? n.text.trim() : '';
+        const skin = typeof n.skin === 'string' ? n.skin : '';
+        if (/FightLord|Landlord|DouDiZhu|Ddz/i.test(cls + ' ' + nm) || /dizhu|landlord|nongmin|farmer|ddz_/i.test(skin)) {
+          ddzHit = ddzHit || (cls || nm || 'ddz资源');
+        }
+        if (/抢地主|叫地主|不抢|等待地主|地主已选|斗地主|^地主$|^农民$/.test(txt)) {
+          ddzHit = ddzHit || txt.slice(0, 10);
+        }
+        if (/TwoVsTwo|2v2|Rank2v2|GuoZhan|ShenFen|TeamSelect|Teammate/i.test(cls + ' ' + nm)) {
+          nonDdzHit = nonDdzHit || (cls || nm);
+        }
+        if (/排位赛|2v2|2V2|暖色方|冷色方|队友|忠臣|内奸|反贼|国战|主公|双将|1v1|1V1/.test(txt)) {
+          nonDdzHit = nonDdzHit || txt.slice(0, 12);
+        }
+        const ch = getChildren(n);
+        for (let j = 0; j < ch.length; j++) stack.push(ch[j]);
+      }
+    }
+    if (nonDdzHit && !ddzHit) return { mode: 'non_ddz', reason: `选将特征:${nonDdzHit}` };
+    if (ddzHit) return { mode: 'ddz', reason: `选将特征:${ddzHit}` };
+    return { mode: 'unknown', reason: '未检测到斗地主特征' };
+  }
+
   function recordBattleOpponents(stage, selfSeat) {
     if (!stage || !selfSeat || state.byId.size === 0) return;
     if (state.battleRecordedSig) return;
@@ -1944,11 +2057,13 @@
       uniqueByKey.push(p);
     }
 
+    // 斗地主严格为 3 人局（1 自己 + 2 他人）；2v2（4人）、国战/身份（5/8人）等一律不记录
+    if (uniqueByKey.length !== 3) return;
     const selfSeatInfo = uniqueByKey.find(p => p.isSelf);
     const othersAll = uniqueByKey.filter(p => !p.isSelf);
-    if (!selfSeatInfo || othersAll.length < 2) return;
+    if (!selfSeatInfo || othersAll.length !== 2) return;
 
-    const oppPair = othersAll.slice(0, 2);
+    const oppPair = othersAll;
     const trio = [selfSeatInfo, ...oppPair];
 
     // 关键：严格只统计真正的“对手”——
@@ -2152,18 +2267,22 @@
     if (!selfSeat) {
       selfSeat = findSelfSeatNode(stage);
       if (selfSeat && selfSeat !== state.battleSeatRef) {
-        // 检测到全新的牌桌座位实例，说明已进入新一局，立即重置上一局记录锁
+        // 检测到全新的牌桌座位实例，说明已进入新一局，立即重置上一局记录锁与模式缓存
         state.battleRoleLearned = false;
         state.battleRecordedSig = '';
+        state.battleMode = 'unknown';
+        state.battleModeReason = '';
       }
       state.battleSeatRef = selfSeat || null;
     }
     if (!selfSeat) {
       // 离开对局（回到大厅/禁将界面）：连续 3 次未找到自己座位再重置，防止对局中动画/弹窗导致瞬间误重置
-      if (state.inBattle || state.battleRecordedSig) {
+      if (state.inBattle || state.battleRecordedSig || state.battleMode !== 'unknown') {
         state.battleMissingSeatCount = (state.battleMissingSeatCount || 0) + 1;
         if (state.battleMissingSeatCount >= 3) {
           state.inBattle = false;
+          state.battleMode = 'unknown';
+          state.battleModeReason = '';
           state.battleRoleLearned = false;
           state.battleSeatRef = null;
           state.battleRecordedSig = '';
@@ -2178,6 +2297,19 @@
 
     state.battleMissingSeatCount = 0;
     state.inBattle = true;
+    // 同一个座位实例在一局内模式不会变化：一旦判定为 ddz 或 non_ddz 即缓存复用，不再反复全舞台扫节点
+    if (state.battleMode === 'unknown') {
+      const modeCheck = detectIsDoudizhuMatch(stage, selfSeat, []);
+      if (modeCheck.mode !== 'unknown') {
+        state.battleMode = modeCheck.mode;
+        state.battleModeReason = modeCheck.reason;
+        updateControlPanel();
+      }
+    }
+    if (state.battleMode !== 'ddz') {
+      // 非斗地主模式（如 2v2、身份、国战等）禁止身份学习与对手统计
+      return;
+    }
     if (!state.battleRoleLearned) {
       const feat = extractSeatFeatures(selfSeat);
       if (feat.directRole === 'landlord' || feat.directRole === 'farmer') {
@@ -3201,44 +3333,80 @@
     }
 
     const stage = Laya.stage;
+
+    // 性能优化：仅当确认「已在正式打牌（自己已选定武将，不是叫地主/选将阶段）」且牌桌座位仍存活时，才走轻量快速路径跳过全舞台遍历
+    if (state.inBattle && state.matchedCards === 0 && isNodeAliveOnStage(state.battleSeatRef, stage)) {
+      const selfHasGeneral = Boolean(extractSeatGeneralEntry(state.battleSeatRef, state.battleSeatRef.seat));
+      if (selfHasGeneral) {
+        if (state.battleMode === 'non_ddz') {
+          return false;
+        }
+        if (state.battleMode === 'ddz' && state.battleRecordedSig && state.battleRoleLearned) {
+          return false;
+        }
+        learnRoleInBattle(stage);
+        return Boolean(state.inBattle && state.battleMode === 'ddz' && !state.battleRecordedSig);
+      }
+    }
+
     const { banRoots, matchRoots } = findTargetRoots(stage);
-    const allRoots = banRoots.concat(matchRoots);
+    let activeMatchRoots = matchRoots;
 
     if (matchRoots.length > 0) {
-      const det = detectMatchRole(stage, matchRoots);
-      if (det.role !== 'auto') {
-        if (state.detectedRole !== det.role || state.roleSource !== det.source) {
-          state.detectedRole = det.role;
-          state.roleSource = det.source;
-          updateControlPanel();
-        }
-      }
-      // 选将阶段如果地主已亮将（例如当农民看到对面地主准备秒退），提前尝试记录对手
+      // 先判断当前选将/牌桌是否为斗地主模式，2v2/身份/国战等非斗地主模式一律跳过贴标、学习与统计
       const prevSeatRef = state.battleSeatRef;
       const selfSeatNow = isNodeAliveOnStage(prevSeatRef, stage)
         ? prevSeatRef
         : findSelfSeatNode(stage);
-      if (selfSeatNow) {
-        // 如果座位节点换了新实例，或者自己还没选定武将（说明是全新一局选将弹窗），立即清除上一局的记录锁
-        const selfHasGeneral = Boolean(extractSeatGeneralEntry(selfSeatNow, selfSeatNow.seat));
-        if (selfSeatNow !== prevSeatRef || !selfHasGeneral) {
+      if (selfSeatNow && selfSeatNow !== prevSeatRef) {
+        state.battleMode = 'unknown';
+        state.battleModeReason = '';
+      }
+      if (state.battleMode === 'unknown') {
+        const modeCheck = detectIsDoudizhuMatch(stage, selfSeatNow, matchRoots);
+        if (modeCheck.mode !== 'unknown') {
+          state.battleMode = modeCheck.mode;
+          state.battleModeReason = modeCheck.reason;
+          updateControlPanel();
+        }
+      }
+
+      if (state.battleMode !== 'ddz') {
+        activeMatchRoots = [];
+      } else {
+        const det = detectMatchRole(stage, matchRoots);
+        if (det.role !== 'auto') {
+          if (state.detectedRole !== det.role || state.roleSource !== det.source) {
+            state.detectedRole = det.role;
+            state.roleSource = det.source;
+            updateControlPanel();
+          }
+        }
+        // 选将阶段如果地主已亮将（例如当农民看到对面地主准备秒退），提前尝试记录对手
+        if (selfSeatNow) {
+          // 如果座位节点换了新实例，或者自己还没选定武将（说明是全新一局选将弹窗），立即清除上一局的记录锁
+          const selfHasGeneral = Boolean(extractSeatGeneralEntry(selfSeatNow, selfSeatNow.seat));
+          if (selfSeatNow !== prevSeatRef || !selfHasGeneral) {
+            state.battleRoleLearned = false;
+            state.battleRecordedSig = '';
+          }
+          state.battleSeatRef = selfSeatNow;
+          if (!state.battleRecordedSig) {
+            recordBattleOpponents(stage, selfSeatNow);
+          }
+        } else {
           state.battleRoleLearned = false;
           state.battleRecordedSig = '';
         }
-        state.battleSeatRef = selfSeatNow;
-        if (!state.battleRecordedSig) {
-          recordBattleOpponents(stage, selfSeatNow);
-        }
-      } else {
-        state.battleRoleLearned = false;
-        state.battleRecordedSig = '';
       }
     } else if (banRoots.length > 0) {
       // 回到禁将弹窗：重置上一局的临时身份
-      if (state.detectedRole !== 'auto' || state.inBattle || state.battleRecordedSig) {
+      if (state.detectedRole !== 'auto' || state.inBattle || state.battleRecordedSig || state.battleMode !== 'unknown') {
         state.detectedRole = 'auto';
         state.roleSource = '';
         state.inBattle = false;
+        state.battleMode = 'unknown';
+        state.battleModeReason = '';
         state.battleRoleLearned = false;
         state.battleRecordedSig = '';
         updateControlPanel();
@@ -3248,6 +3416,8 @@
       learnRoleInBattle(stage);
     }
 
+    const allRoots = banRoots.concat(activeMatchRoots);
+
     // 仅在「禁将界面」或「选将/叫地主阶段」显示角标；正式进入对局打牌后自动清除并隐藏
     if (allRoots.length === 0) {
       if (state.matchedCards > 0 || (stage.getChildByName && stage.getChildByName(STAGE_OVERLAY_NAME))) {
@@ -3255,8 +3425,8 @@
         state.matchedCards = 0;
         updateControlPanel();
       }
-      // 对局中尚未记录本局对手时保持高频轮询（280ms），防止开局秒退错过采集
-      return Boolean(state.inBattle && !state.battleRecordedSig);
+      // 仅在斗地主开局尚未记录对手时短暂保持高频轮询（280ms），非斗地主或已记录后立即降为低频（1500ms）
+      return Boolean(state.inBattle && state.battleMode === 'ddz' && !state.battleRecordedSig);
     }
 
     const attachedNodes = new Set();
@@ -3333,7 +3503,7 @@
     const skipSeats = banRoots.length === 0;
     scanRootList(allRoots, false, skipSeats);
     // 若局部命中容器里没扫到武将卡（例如只定位到了选将倒计时条），兜底全舞台扫描（同时跳过座位节点）
-    if (matched === 0 && matchRoots.length > 0) {
+    if (matched === 0 && activeMatchRoots.length > 0) {
       scanRootList([stage], false, true);
     }
 
@@ -3355,7 +3525,7 @@
       state.matchedCards = matched;
       updateControlPanel();
     }
-    return true;
+    return matched > 0 || banRoots.length > 0 || activeMatchRoots.length > 0;
   }
 
   // ---------- 3. 一键诊断（若游戏改版导致未命中，可一键复制当前弹窗节点样本） ----------
@@ -3573,34 +3743,35 @@
 
   function ensureUI() {
     if (ui || !document.body) return;
-    const isMobile = IS_MOBILE_SHELL || Math.min(window.innerWidth || 9999, window.innerHeight || 9999) <= 560;
     const wrap = document.createElement('div');
     wrap.id = 'jnd-ddz-score-root';
     wrap.style.cssText = [
       'position:fixed',
-      isMobile ? 'right:10px' : 'right:12px',
-      isMobile ? 'bottom:16px' : 'bottom:56px',
+      'right:12px',
+      'bottom:56px',
       'z-index:2147483000',
       'font-family:"Microsoft YaHei",system-ui,-apple-system,sans-serif',
-      isMobile ? 'font-size:13px' : 'font-size:12px',
+      'font-size:12px',
       'color:#f5f5f5',
       'user-select:none',
       '-webkit-user-select:none',
       '-webkit-tap-highlight-color:transparent',
+      'display:flex',
+      'flex-direction:column',
+      'align-items:flex-end',
     ].join(';');
 
     const pill = document.createElement('div');
     pill.style.cssText = [
       'display:flex', 'align-items:center', 'gap:6px',
-      isMobile ? 'padding:8px 13px' : 'padding:5px 10px',
-      isMobile ? 'background:rgba(20,24,32,0.78)' : 'background:rgba(20,24,32,0.88)',
+      'padding:5px 10px',
+      'background:rgba(20,24,32,0.88)',
       'border:1px solid rgba(255,213,79,0.62)',
       'border-radius:20px', 'cursor:pointer',
       'box-shadow:0 2px 10px rgba(0,0,0,0.48)',
       'touch-action:none',
-      'transition:opacity 0.2s ease',
     ].join(';');
-    pill.title = isMobile ? '点击展开设置，按住可拖动悬浮球' : '点击展开/收起斗地主真实匹配分角标设置';
+    pill.title = '点击展开/收起设置，按住可自由拖动位置';
 
     const dot = document.createElement('span');
     dot.style.cssText = 'width:8px;height:8px;border-radius:50%;background:#4caf50;display:inline-block;flex-shrink:0;';
@@ -3609,82 +3780,56 @@
     pill.appendChild(dot);
     pill.appendChild(pillText);
 
-    // 手机端：半透明遮罩 + 右侧可滚动抽屉
-    let backdrop = null;
-    if (isMobile) {
-      backdrop = document.createElement('div');
-      backdrop.style.cssText = [
-        'display:none', 'position:fixed', 'inset:0',
-        'background:rgba(0,0,0,0.38)', 'z-index:2147482999',
-        'touch-action:manipulation',
-      ].join(';');
-      document.body.appendChild(backdrop);
-    }
-
     const panel = document.createElement('div');
-    panel.style.cssText = isMobile ? [
-      'display:none', 'position:fixed', 'top:8px', 'right:8px', 'bottom:8px',
-      'width:min(350px, 86vw)', 'padding:12px', 'box-sizing:border-box',
-      'overflow-y:auto', '-webkit-overflow-scrolling:touch',
-      'background:rgba(16,20,28,0.96)', 'border:1px solid rgba(255,213,79,0.32)',
-      'border-radius:12px', 'box-shadow:0 8px 28px rgba(0,0,0,0.72)',
-      'z-index:2147483001', 'color:#f5f5f5',
-      'font-family:"Microsoft YaHei",system-ui,-apple-system,sans-serif',
-      'font-size:13px',
-    ].join(';') : [
+    panel.style.cssText = [
       'display:none', 'margin-bottom:6px', 'width:316px', 'padding:10px',
+      'box-sizing:border-box',
+      'max-height:calc(100vh - 90px)', 'overflow-y:auto',
       'background:rgba(18,22,30,0.95)', 'border:1px solid rgba(255,255,255,0.16)',
       'border-radius:10px', 'box-shadow:0 6px 20px rgba(0,0,0,0.6)',
     ].join(';');
 
-    const padBtn = isMobile ? '8px 6px' : '4px 6px';
-    const padTab = isMobile ? '8px 0' : '4px 0';
-    const fontBtn = isMobile ? '13px' : '12px';
-    const rowGap = isMobile ? '8px 0' : '5px 0';
-    const chkStyle = isMobile ? 'width:16px;height:16px;' : '';
-    const selPad = isMobile ? '6px 8px' : '3px 6px';
-
     panel.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+      <div data-role="dragHandle" title="按住此处可拖动面板位置" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;cursor:move;">
         <div style="display:flex;align-items:baseline;gap:6px;">
           <b style="color:#ffd54f;">斗地主真实匹配分 + 统计</b>
           <span style="font-size:10px;color:rgba(176,190,197,0.52);font-weight:normal;">by 沉沦</span>
         </div>
-        <span data-role="close" style="cursor:pointer;opacity:.82;padding:${isMobile ? '4px 10px;font-size:16px;' : '0 4px;'}">✕</span>
+        <span data-role="close" style="cursor:pointer;opacity:.82;padding:0 4px;">✕</span>
       </div>
-      <div data-role="tabs" style="display:flex;gap:${isMobile ? '6px' : '4px'};margin-bottom:8px;">
-        <button data-tab="settings" style="flex:1;padding:${padTab};border-radius:6px;border:1px solid #ffd54f;background:#37474f;color:#ffd54f;font-size:${fontBtn};cursor:pointer;">设置</button>
-        <button data-tab="pool" style="flex:1;padding:${padTab};border-radius:6px;border:1px solid #546e7a;background:#1e272e;color:#cfd8dc;font-size:${fontBtn};cursor:pointer;">池子统计</button>
-        <button data-tab="opponents" style="flex:1;padding:${padTab};border-radius:6px;border:1px solid #546e7a;background:#1e272e;color:#cfd8dc;font-size:${fontBtn};cursor:pointer;">对手统计</button>
+      <div data-role="tabs" style="display:flex;gap:4px;margin-bottom:8px;">
+        <button data-tab="settings" style="flex:1;padding:4px 0;border-radius:6px;border:1px solid #ffd54f;background:#37474f;color:#ffd54f;font-size:12px;cursor:pointer;">设置</button>
+        <button data-tab="pool" style="flex:1;padding:4px 0;border-radius:6px;border:1px solid #546e7a;background:#1e272e;color:#cfd8dc;font-size:12px;cursor:pointer;">池子统计</button>
+        <button data-tab="opponents" style="flex:1;padding:4px 0;border-radius:6px;border:1px solid #546e7a;background:#1e272e;color:#cfd8dc;font-size:12px;cursor:pointer;">对手统计</button>
       </div>
       <div data-page="settings">
         <div data-role="status" style="font-size:11px;color:#cfd8dc;line-height:1.5;margin-bottom:8px;">正在读取观星缓存…</div>
-        <label style="display:flex;align-items:center;gap:8px;margin:${rowGap};cursor:pointer;">
-          <input type="checkbox" data-role="enabled" style="${chkStyle}"> 启用武将卡片角标
+        <label style="display:flex;align-items:center;gap:8px;margin:5px 0;cursor:pointer;">
+          <input type="checkbox" data-role="enabled"> 启用武将卡片角标
         </label>
-        <label style="display:flex;align-items:center;gap:8px;margin:${rowGap};cursor:pointer;">
-          <input type="checkbox" data-role="showWinrate" style="${chkStyle}"> 显示全服胜率（禁将左下 / 选将底中）
+        <label style="display:flex;align-items:center;gap:8px;margin:5px 0;cursor:pointer;">
+          <input type="checkbox" data-role="showWinrate"> 显示全服胜率（禁将左下 / 选将底中）
         </label>
-        <label style="display:flex;align-items:center;gap:8px;margin:${rowGap};cursor:pointer;">
-          <input type="checkbox" data-role="showProb" style="${chkStyle}"> 禁将显示斗地主权重（匹配分下方）
+        <label style="display:flex;align-items:center;gap:8px;margin:5px 0;cursor:pointer;">
+          <input type="checkbox" data-role="showProb"> 禁将显示斗地主权重（匹配分下方）
         </label>
-        <label style="display:flex;align-items:center;gap:8px;margin:${rowGap};cursor:pointer;">
-          <input type="checkbox" data-role="onlyDiff" style="${chkStyle}"> 仅显示「真分 ≠ 标明分」的武将
+        <label style="display:flex;align-items:center;gap:8px;margin:5px 0;cursor:pointer;">
+          <input type="checkbox" data-role="onlyDiff"> 仅显示「真分 ≠ 标明分」的武将
         </label>
-        <label style="display:flex;align-items:center;gap:8px;margin:${rowGap};cursor:pointer;">
-          <input type="checkbox" data-role="ownedFirst" style="${chkStyle}"> 未拥有武将沉底（已拥有排前面）
+        <label style="display:flex;align-items:center;gap:8px;margin:5px 0;cursor:pointer;">
+          <input type="checkbox" data-role="ownedFirst"> 未拥有武将沉底（已拥有排前面）
         </label>
-        <div style="display:flex;align-items:center;gap:6px;margin:${isMobile ? '8px 0' : '6px 0'};">
+        <div style="display:flex;align-items:center;gap:6px;margin:6px 0;">
           <span style="color:#cfd8dc;white-space:nowrap;">胜率榜单：</span>
-          <select data-role="winrateTier" style="flex:1;padding:${selPad};border-radius:5px;border:1px solid #546e7a;background:#263238;color:#fff;font-size:${fontBtn};">
+          <select data-role="winrateTier" style="flex:1;padding:3px 6px;border-radius:5px;border:1px solid #546e7a;background:#263238;color:#fff;font-size:12px;">
             <option value="normal">普通班（国护+）</option>
             <option value="elite">尖子班（前500名）</option>
             <option value="normal120">普通班（等级120+）</option>
           </select>
         </div>
-        <div style="display:flex;align-items:center;gap:6px;margin:${isMobile ? '8px 0' : '6px 0'};">
+        <div style="display:flex;align-items:center;gap:6px;margin:6px 0;">
           <span style="color:#cfd8dc;white-space:nowrap;">列表排序：</span>
-          <select data-role="sortMode" style="flex:1;padding:${selPad};border-radius:5px;border:1px solid #546e7a;background:#263238;color:#fff;font-size:${fontBtn};">
+          <select data-role="sortMode" style="flex:1;padding:3px 6px;border-radius:5px;border:1px solid #546e7a;background:#263238;color:#fff;font-size:12px;">
             <option value="none">游戏默认顺序</option>
             <option value="desc">真实分从高到低 ↓</option>
             <option value="asc">真实分从低到高 ↑</option>
@@ -3701,102 +3846,121 @@
           排序选地主/农民胜率时仅显该身份；进局后自动学习身份
         </div>
         <div style="display:flex;gap:6px;margin-top:8px;">
-          <button data-role="reload" style="flex:1;padding:${padBtn};border-radius:6px;border:1px solid #546e7a;background:#263238;color:#fff;cursor:pointer;">刷新数据</button>
-          <button data-role="probe" style="flex:1;padding:${padBtn};border-radius:6px;border:1px solid #546e7a;background:#263238;color:#fff;cursor:pointer;">复制节点诊断</button>
+          <button data-role="reload" style="flex:1;padding:4px 6px;border-radius:6px;border:1px solid #546e7a;background:#263238;color:#fff;cursor:pointer;">刷新数据</button>
+          <button data-role="probe" style="flex:1;padding:4px 6px;border-radius:6px;border:1px solid #546e7a;background:#263238;color:#fff;cursor:pointer;">复制节点诊断</button>
         </div>
       </div>
       <div data-page="pool" style="display:none;">
         <div data-role="poolSummary" style="font-size:11px;color:#cfd8dc;line-height:1.5;margin-bottom:6px;"></div>
-        <div data-role="poolTable" style="max-height:${isMobile ? '46vh' : '240px'};overflow-y:auto;border:1px solid rgba(255,255,255,0.12);border-radius:6px;background:rgba(0,0,0,0.22);"></div>
+        <div data-role="poolTable" style="max-height:240px;overflow-y:auto;border:1px solid rgba(255,255,255,0.12);border-radius:6px;background:rgba(0,0,0,0.22);"></div>
         <div style="display:flex;gap:6px;margin-top:8px;">
-          <button data-role="syncPool" style="flex:1;padding:${padBtn};border-radius:6px;border:1px solid #546e7a;background:#263238;color:#fff;cursor:pointer;">读取当前禁将池</button>
+          <button data-role="syncPool" style="flex:1;padding:4px 6px;border-radius:6px;border:1px solid #546e7a;background:#263238;color:#fff;cursor:pointer;">读取当前禁将池</button>
         </div>
       </div>
       <div data-page="opponents" style="display:none;">
         <div data-role="oppPlan" style="font-size:11px;color:#b0bec5;line-height:1.5;margin-bottom:6px;"></div>
         <div data-role="oppVerdict" style="margin-bottom:8px;"></div>
         <div data-role="oppCards" style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:8px;"></div>
-        <div data-role="oppRecent" style="max-height:${isMobile ? '36vh' : '170px'};overflow-y:auto;border:1px solid rgba(255,255,255,0.12);border-radius:6px;background:rgba(0,0,0,0.22);padding:4px 6px;font-size:11px;"></div>
+        <div data-role="oppRecent" style="max-height:170px;overflow-y:auto;border:1px solid rgba(255,255,255,0.12);border-radius:6px;background:rgba(0,0,0,0.22);padding:4px 6px;font-size:11px;"></div>
         <div style="display:flex;gap:6px;margin-top:8px;">
-          <button data-role="resetOpp" style="flex:1;padding:${padBtn};border-radius:6px;border:1px solid #546e7a;background:#263238;color:#fff;cursor:pointer;">手动清空本方案统计</button>
+          <button data-role="resetOpp" style="flex:1;padding:4px 6px;border-radius:6px;border:1px solid #546e7a;background:#263238;color:#fff;cursor:pointer;">手动清空本方案统计</button>
         </div>
       </div>
       <div data-role="toast" style="font-size:11px;color:#ffd54f;margin-top:6px;min-height:14px;"></div>
     `;
 
-    if (isMobile) {
-      document.body.appendChild(panel);
-      wrap.appendChild(pill);
-      document.body.appendChild(wrap);
-    } else {
-      wrap.appendChild(panel);
-      wrap.appendChild(pill);
-      document.body.appendChild(wrap);
+    wrap.appendChild(panel);
+    wrap.appendChild(pill);
+    document.body.appendChild(wrap);
+
+    function clampWrapPos(rightVal, bottomVal) {
+      const vw = window.innerWidth || 1280;
+      const vh = window.innerHeight || 720;
+      const w = Math.max(pill.offsetWidth || 110, state.panelOpen ? (panel.offsetWidth || 316) : 0);
+      const h = Math.max(pill.offsetHeight || 32, wrap.offsetHeight || 32);
+      const maxR = Math.max(8, vw - w - 8);
+      const maxB = Math.max(8, vh - h - 8);
+      return {
+        right: Math.round(Math.min(maxR, Math.max(8, rightVal))),
+        bottom: Math.round(Math.min(maxB, Math.max(8, bottomVal))),
+      };
+    }
+
+    function applyWrapPos(rightVal, bottomVal) {
+      const pos = clampWrapPos(rightVal, bottomVal);
+      wrap.style.right = `${pos.right}px`;
+      wrap.style.bottom = `${pos.bottom}px`;
+      return pos;
     }
 
     function setPanelOpen(open) {
       state.panelOpen = Boolean(open);
       panel.style.display = state.panelOpen ? 'block' : 'none';
-      if (backdrop) backdrop.style.display = state.panelOpen ? 'block' : 'none';
-      if (isMobile) {
-        pill.style.opacity = state.panelOpen ? '0.96' : '0.82';
+      if (state.panelOpen) {
+        const curR = parseFloat(wrap.style.right);
+        const curB = parseFloat(wrap.style.bottom);
+        if (Number.isFinite(curR) && Number.isFinite(curB)) {
+          applyWrapPos(curR, curB);
+        }
       }
     }
 
-    if (isMobile) {
-      const savedPos = safeGetJson(STORAGE_KEY_PILL_POS, null);
-      if (savedPos && Number.isFinite(savedPos.right) && Number.isFinite(savedPos.bottom)) {
-        const maxR = Math.max(8, (window.innerWidth || 800) - 96);
-        const maxB = Math.max(8, (window.innerHeight || 400) - 44);
-        wrap.style.right = `${Math.min(maxR, Math.max(8, savedPos.right))}px`;
-        wrap.style.bottom = `${Math.min(maxB, Math.max(8, savedPos.bottom))}px`;
-      }
-      let dragState = null;
-      let suppressClickUntil = 0;
-      pill.addEventListener('pointerdown', (e) => {
+    const savedPos = safeGetJson(STORAGE_KEY_PANEL_POS, null);
+    if (savedPos && Number.isFinite(savedPos.right) && Number.isFinite(savedPos.bottom)) {
+      applyWrapPos(savedPos.right, savedPos.bottom);
+    }
+
+    let dragState = null;
+    let suppressClickUntil = 0;
+
+    function bindDragHandle(handleEl, isPill) {
+      if (!handleEl) return;
+      handleEl.addEventListener('pointerdown', (e) => {
         if (e.button !== undefined && e.button !== 0) return;
+        if (!isPill && e.target && e.target.closest && e.target.closest('[data-role="close"]')) return;
         const rect = wrap.getBoundingClientRect();
         dragState = {
+          el: handleEl,
           id: e.pointerId,
           startX: e.clientX,
           startY: e.clientY,
           origRight: Math.max(8, window.innerWidth - rect.right),
           origBottom: Math.max(8, window.innerHeight - rect.bottom),
           moved: false,
+          isPill,
         };
-        try { pill.setPointerCapture(e.pointerId); } catch (_) {}
+        try { handleEl.setPointerCapture(e.pointerId); } catch (_) {}
       });
-      pill.addEventListener('pointermove', (e) => {
+      handleEl.addEventListener('pointermove', (e) => {
         if (!dragState || e.pointerId !== dragState.id) return;
         const dx = e.clientX - dragState.startX;
         const dy = e.clientY - dragState.startY;
-        if (!dragState.moved && Math.hypot(dx, dy) > 8) {
+        if (!dragState.moved && Math.hypot(dx, dy) > 5) {
           dragState.moved = true;
         }
         if (dragState.moved) {
-          const maxR = Math.max(8, window.innerWidth - pill.offsetWidth - 8);
-          const maxB = Math.max(8, window.innerHeight - pill.offsetHeight - 8);
-          const nextR = Math.min(maxR, Math.max(8, dragState.origRight - dx));
-          const nextB = Math.min(maxB, Math.max(8, dragState.origBottom - dy));
-          wrap.style.right = `${Math.round(nextR)}px`;
-          wrap.style.bottom = `${Math.round(nextB)}px`;
+          applyWrapPos(dragState.origRight - dx, dragState.origBottom - dy);
         }
       });
       const endDrag = (e) => {
         if (!dragState || (e.pointerId !== undefined && e.pointerId !== dragState.id)) return;
         const wasMoved = dragState.moved;
+        const fromPill = dragState.isPill;
         dragState = null;
         if (wasMoved) {
-          suppressClickUntil = Date.now() + 320;
-          const r = parseFloat(wrap.style.right) || 10;
-          const b = parseFloat(wrap.style.bottom) || 16;
-          safeSetJson(STORAGE_KEY_PILL_POS, { right: Math.round(r), bottom: Math.round(b) });
+          if (fromPill) suppressClickUntil = Date.now() + 260;
+          const r = parseFloat(wrap.style.right) || 12;
+          const b = parseFloat(wrap.style.bottom) || 56;
+          safeSetJson(STORAGE_KEY_PANEL_POS, { right: Math.round(r), bottom: Math.round(b) });
         }
       };
-      pill.addEventListener('pointerup', endDrag);
-      pill.addEventListener('pointercancel', endDrag);
-      pill._shouldSuppressClick = () => Date.now() < suppressClickUntil;
+      handleEl.addEventListener('pointerup', endDrag);
+      handleEl.addEventListener('pointercancel', endDrag);
     }
+
+    bindDragHandle(pill, true);
+    bindDragHandle(panel.querySelector('[data-role="dragHandle"]'), false);
+    pill._shouldSuppressClick = () => Date.now() < suppressClickUntil;
 
     const enabledEl = panel.querySelector('[data-role="enabled"]');
     const showWinrateEl = panel.querySelector('[data-role="showWinrate"]');
@@ -3849,9 +4013,6 @@
     panel.querySelector('[data-role="close"]').addEventListener('click', () => {
       setPanelOpen(false);
     });
-    if (backdrop) {
-      backdrop.addEventListener('click', () => setPanelOpen(false));
-    }
     enabledEl.addEventListener('change', () => {
       state.enabled = enabledEl.checked;
       safeSetBool(STORAGE_KEY_ENABLED, state.enabled);
@@ -4209,6 +4370,9 @@
     if (!state.enabled) {
       ui.dot.style.background = '#9e9e9e';
       ui.pillText.textContent = '真实分(已关)';
+    } else if (state.battleMode === 'non_ddz') {
+      ui.dot.style.background = '#78909c';
+      ui.pillText.textContent = '真实分(非斗地主)';
     } else if (state.byId.size === 0) {
       ui.dot.style.background = '#ff9800';
       ui.pillText.textContent = '真实分(待观星)';
@@ -4236,7 +4400,10 @@
       const probInfo = state.probById.size > 0
         ? `权重 ${state.probById.size} 将`
         : (state.probError ? `权重(${state.probError})` : '权重加载中');
-      ui.statusEl.textContent = `真分 ${state.byId.size} 将（${diffCount} 将不同），${probInfo}，${wrInfo}，已贴标 ${state.matchedCards} 卡。`;
+      const modeInfo = state.battleMode === 'non_ddz'
+        ? `｜当前非斗地主(${state.battleModeReason})，已暂停`
+        : (state.battleMode === 'ddz' ? `｜斗地主(${state.battleModeReason})` : '');
+      ui.statusEl.textContent = `真分 ${state.byId.size} 将（${diffCount} 将不同），${probInfo}，${wrInfo}，已贴标 ${state.matchedCards} 卡${modeInfo}。`;
     }
     updateStatsViews();
   }
@@ -4256,7 +4423,10 @@
   let scanTimer = null;
   function scheduleNextScan(active) {
     if (scanTimer) clearTimeout(scanTimer);
-    const delay = active ? SCAN_INTERVAL_MS : SCAN_INTERVAL_IDLE_MS;
+    let delay = active ? SCAN_INTERVAL_MS : SCAN_INTERVAL_IDLE_MS;
+    if (!active && state.inBattle && (state.battleMode === 'non_ddz' || (state.battleMode === 'ddz' && state.battleRecordedSig && state.battleRoleLearned))) {
+      delay = SCAN_INTERVAL_BATTLE_DONE_MS;
+    }
     scanTimer = setTimeout(runScanTick, delay);
   }
   function runScanTick() {
