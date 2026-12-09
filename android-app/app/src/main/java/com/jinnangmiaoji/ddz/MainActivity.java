@@ -41,7 +41,7 @@ import java.nio.charset.StandardCharsets;
 
 public class MainActivity extends Activity {
 
-    private static final String GAME_URL = "https://web.sanguosha.com/10/pc/";
+    private static final String GAME_URL = "https://web.sanguosha.com/login/index.html";
     private static final String DESKTOP_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
@@ -138,13 +138,16 @@ public class MainActivity extends Activity {
                     CookieManager.getInstance().flush();
                 }
                 injectMobileBridge(view);
-                if (url != null && url.contains("sanguosha.com")) {
+                if (url != null && url.contains("/10/pc/")) {
                     injectUserScript(view);
                     // 延迟兜底注入一次，防止 SPA 重载或 Laya 晚初始化
                     mainHandler.postDelayed(() -> {
                         if (webView != null) {
-                            injectMobileBridge(webView);
-                            injectUserScript(webView);
+                            String cur = webView.getUrl();
+                            if (cur != null && cur.contains("/10/pc/")) {
+                                injectMobileBridge(webView);
+                                injectUserScript(webView);
+                            }
                         }
                     }, 1800);
                 }
