@@ -2,7 +2,7 @@
 // @name         斗地主真实匹配分角标
 // @namespace    jinnangmiaoji.landlord-true-score
 // @author       沉沦
-// @version      1.1.38
+// @version      1.1.39
 // @description  内置 2026年11月斗地主胜率表（支持切换普通班国护+ / 尖子班前500 / 普通班120+），展示真实匹配分、权重与胜率，支持排序、身份学习、将池分数权重统计与方案级对手均分统计
 // @match        https://web.sanguosha.com/10/pc/*
 // @match        *://web.sanguosha.com/10/pc/*
@@ -36,8 +36,14 @@
   const WINRATE_TAG_PREFIX = '__jnd_ddz_winrate_badge__';
   const PROB_TAG_PREFIX = '__jnd_ddz_prob_badge__';
   const STAGE_OVERLAY_NAME = '__jnd_ddz_stage_overlay__';
-  const SCAN_INTERVAL_MS = 280;
-  const SCAN_INTERVAL_IDLE_MS = 1500;
+  const IS_MOBILE_SHELL = Boolean(
+    window.__JND_ANDROID_APP__ ||
+    (typeof navigator !== 'undefined' && (navigator.maxTouchPoints > 0 || /Android|Mobile|iPhone|iPad/i.test(navigator.userAgent || ''))) ||
+    (typeof window !== 'undefined' && Math.min(window.innerWidth || 9999, window.innerHeight || 9999) <= 560)
+  );
+  const SCAN_INTERVAL_MS = IS_MOBILE_SHELL ? 420 : 280;
+  const SCAN_INTERVAL_IDLE_MS = IS_MOBILE_SHELL ? 2000 : 1500;
+  const STORAGE_KEY_PILL_POS = 'ddz_true_score_pill_pos_v1';
 
   const state = {
     enabled: safeGetBool(STORAGE_KEY_ENABLED, true),
@@ -3567,35 +3573,76 @@
 
   function ensureUI() {
     if (ui || !document.body) return;
+    const isMobile = IS_MOBILE_SHELL || Math.min(window.innerWidth || 9999, window.innerHeight || 9999) <= 560;
     const wrap = document.createElement('div');
     wrap.id = 'jnd-ddz-score-root';
     wrap.style.cssText = [
-      'position:fixed', 'right:12px', 'bottom:56px', 'z-index:2147483000',
-      'font-family:"Microsoft YaHei",sans-serif', 'font-size:12px', 'color:#f5f5f5',
+      'position:fixed',
+      isMobile ? 'right:10px' : 'right:12px',
+      isMobile ? 'bottom:16px' : 'bottom:56px',
+      'z-index:2147483000',
+      'font-family:"Microsoft YaHei",system-ui,-apple-system,sans-serif',
+      isMobile ? 'font-size:13px' : 'font-size:12px',
+      'color:#f5f5f5',
       'user-select:none',
+      '-webkit-user-select:none',
+      '-webkit-tap-highlight-color:transparent',
     ].join(';');
 
     const pill = document.createElement('div');
     pill.style.cssText = [
-      'display:flex', 'align-items:center', 'gap:6px', 'padding:5px 10px',
-      'background:rgba(20,24,32,0.88)', 'border:1px solid rgba(255,213,79,0.55)',
-      'border-radius:16px', 'cursor:pointer', 'box-shadow:0 2px 10px rgba(0,0,0,0.45)',
+      'display:flex', 'align-items:center', 'gap:6px',
+      isMobile ? 'padding:8px 13px' : 'padding:5px 10px',
+      isMobile ? 'background:rgba(20,24,32,0.78)' : 'background:rgba(20,24,32,0.88)',
+      'border:1px solid rgba(255,213,79,0.62)',
+      'border-radius:20px', 'cursor:pointer',
+      'box-shadow:0 2px 10px rgba(0,0,0,0.48)',
+      'touch-action:none',
+      'transition:opacity 0.2s ease',
     ].join(';');
-    pill.title = '点击展开/收起斗地主真实匹配分角标设置';
+    pill.title = isMobile ? '点击展开设置，按住可拖动悬浮球' : '点击展开/收起斗地主真实匹配分角标设置';
 
     const dot = document.createElement('span');
-    dot.style.cssText = 'width:8px;height:8px;border-radius:50%;background:#4caf50;display:inline-block;';
+    dot.style.cssText = 'width:8px;height:8px;border-radius:50%;background:#4caf50;display:inline-block;flex-shrink:0;';
     const pillText = document.createElement('span');
     pillText.textContent = '斗地主真实分';
     pill.appendChild(dot);
     pill.appendChild(pillText);
 
+    // 手机端：半透明遮罩 + 右侧可滚动抽屉
+    let backdrop = null;
+    if (isMobile) {
+      backdrop = document.createElement('div');
+      backdrop.style.cssText = [
+        'display:none', 'position:fixed', 'inset:0',
+        'background:rgba(0,0,0,0.38)', 'z-index:2147482999',
+        'touch-action:manipulation',
+      ].join(';');
+      document.body.appendChild(backdrop);
+    }
+
     const panel = document.createElement('div');
-    panel.style.cssText = [
+    panel.style.cssText = isMobile ? [
+      'display:none', 'position:fixed', 'top:8px', 'right:8px', 'bottom:8px',
+      'width:min(350px, 86vw)', 'padding:12px', 'box-sizing:border-box',
+      'overflow-y:auto', '-webkit-overflow-scrolling:touch',
+      'background:rgba(16,20,28,0.96)', 'border:1px solid rgba(255,213,79,0.32)',
+      'border-radius:12px', 'box-shadow:0 8px 28px rgba(0,0,0,0.72)',
+      'z-index:2147483001', 'color:#f5f5f5',
+      'font-family:"Microsoft YaHei",system-ui,-apple-system,sans-serif',
+      'font-size:13px',
+    ].join(';') : [
       'display:none', 'margin-bottom:6px', 'width:316px', 'padding:10px',
       'background:rgba(18,22,30,0.95)', 'border:1px solid rgba(255,255,255,0.16)',
       'border-radius:10px', 'box-shadow:0 6px 20px rgba(0,0,0,0.6)',
     ].join(';');
+
+    const padBtn = isMobile ? '8px 6px' : '4px 6px';
+    const padTab = isMobile ? '8px 0' : '4px 0';
+    const fontBtn = isMobile ? '13px' : '12px';
+    const rowGap = isMobile ? '8px 0' : '5px 0';
+    const chkStyle = isMobile ? 'width:16px;height:16px;' : '';
+    const selPad = isMobile ? '6px 8px' : '3px 6px';
 
     panel.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
@@ -3603,41 +3650,41 @@
           <b style="color:#ffd54f;">斗地主真实匹配分 + 统计</b>
           <span style="font-size:10px;color:rgba(176,190,197,0.52);font-weight:normal;">by 沉沦</span>
         </div>
-        <span data-role="close" style="cursor:pointer;opacity:.75;padding:0 4px;">✕</span>
+        <span data-role="close" style="cursor:pointer;opacity:.82;padding:${isMobile ? '4px 10px;font-size:16px;' : '0 4px;'}">✕</span>
       </div>
-      <div data-role="tabs" style="display:flex;gap:4px;margin-bottom:8px;">
-        <button data-tab="settings" style="flex:1;padding:4px 0;border-radius:6px;border:1px solid #ffd54f;background:#37474f;color:#ffd54f;font-size:12px;cursor:pointer;">设置</button>
-        <button data-tab="pool" style="flex:1;padding:4px 0;border-radius:6px;border:1px solid #546e7a;background:#1e272e;color:#cfd8dc;font-size:12px;cursor:pointer;">池子统计</button>
-        <button data-tab="opponents" style="flex:1;padding:4px 0;border-radius:6px;border:1px solid #546e7a;background:#1e272e;color:#cfd8dc;font-size:12px;cursor:pointer;">对手统计</button>
+      <div data-role="tabs" style="display:flex;gap:${isMobile ? '6px' : '4px'};margin-bottom:8px;">
+        <button data-tab="settings" style="flex:1;padding:${padTab};border-radius:6px;border:1px solid #ffd54f;background:#37474f;color:#ffd54f;font-size:${fontBtn};cursor:pointer;">设置</button>
+        <button data-tab="pool" style="flex:1;padding:${padTab};border-radius:6px;border:1px solid #546e7a;background:#1e272e;color:#cfd8dc;font-size:${fontBtn};cursor:pointer;">池子统计</button>
+        <button data-tab="opponents" style="flex:1;padding:${padTab};border-radius:6px;border:1px solid #546e7a;background:#1e272e;color:#cfd8dc;font-size:${fontBtn};cursor:pointer;">对手统计</button>
       </div>
       <div data-page="settings">
         <div data-role="status" style="font-size:11px;color:#cfd8dc;line-height:1.5;margin-bottom:8px;">正在读取观星缓存…</div>
-        <label style="display:flex;align-items:center;gap:6px;margin:5px 0;cursor:pointer;">
-          <input type="checkbox" data-role="enabled"> 启用武将卡片角标
+        <label style="display:flex;align-items:center;gap:8px;margin:${rowGap};cursor:pointer;">
+          <input type="checkbox" data-role="enabled" style="${chkStyle}"> 启用武将卡片角标
         </label>
-        <label style="display:flex;align-items:center;gap:6px;margin:5px 0;cursor:pointer;">
-          <input type="checkbox" data-role="showWinrate"> 显示全服胜率（禁将左下 / 选将底中）
+        <label style="display:flex;align-items:center;gap:8px;margin:${rowGap};cursor:pointer;">
+          <input type="checkbox" data-role="showWinrate" style="${chkStyle}"> 显示全服胜率（禁将左下 / 选将底中）
         </label>
-        <label style="display:flex;align-items:center;gap:6px;margin:5px 0;cursor:pointer;">
-          <input type="checkbox" data-role="showProb"> 禁将显示斗地主权重（匹配分下方）
+        <label style="display:flex;align-items:center;gap:8px;margin:${rowGap};cursor:pointer;">
+          <input type="checkbox" data-role="showProb" style="${chkStyle}"> 禁将显示斗地主权重（匹配分下方）
         </label>
-        <label style="display:flex;align-items:center;gap:6px;margin:5px 0;cursor:pointer;">
-          <input type="checkbox" data-role="onlyDiff"> 仅显示「真分 ≠ 标明分」的武将
+        <label style="display:flex;align-items:center;gap:8px;margin:${rowGap};cursor:pointer;">
+          <input type="checkbox" data-role="onlyDiff" style="${chkStyle}"> 仅显示「真分 ≠ 标明分」的武将
         </label>
-        <label style="display:flex;align-items:center;gap:6px;margin:5px 0;cursor:pointer;">
-          <input type="checkbox" data-role="ownedFirst"> 未拥有武将沉底（已拥有排前面）
+        <label style="display:flex;align-items:center;gap:8px;margin:${rowGap};cursor:pointer;">
+          <input type="checkbox" data-role="ownedFirst" style="${chkStyle}"> 未拥有武将沉底（已拥有排前面）
         </label>
-        <div style="display:flex;align-items:center;gap:6px;margin:6px 0;">
+        <div style="display:flex;align-items:center;gap:6px;margin:${isMobile ? '8px 0' : '6px 0'};">
           <span style="color:#cfd8dc;white-space:nowrap;">胜率榜单：</span>
-          <select data-role="winrateTier" style="flex:1;padding:3px 6px;border-radius:5px;border:1px solid #546e7a;background:#263238;color:#fff;font-size:12px;">
+          <select data-role="winrateTier" style="flex:1;padding:${selPad};border-radius:5px;border:1px solid #546e7a;background:#263238;color:#fff;font-size:${fontBtn};">
             <option value="normal">普通班（国护+）</option>
             <option value="elite">尖子班（前500名）</option>
             <option value="normal120">普通班（等级120+）</option>
           </select>
         </div>
-        <div style="display:flex;align-items:center;gap:6px;margin:6px 0;">
+        <div style="display:flex;align-items:center;gap:6px;margin:${isMobile ? '8px 0' : '6px 0'};">
           <span style="color:#cfd8dc;white-space:nowrap;">列表排序：</span>
-          <select data-role="sortMode" style="flex:1;padding:3px 6px;border-radius:5px;border:1px solid #546e7a;background:#263238;color:#fff;font-size:12px;">
+          <select data-role="sortMode" style="flex:1;padding:${selPad};border-radius:5px;border:1px solid #546e7a;background:#263238;color:#fff;font-size:${fontBtn};">
             <option value="none">游戏默认顺序</option>
             <option value="desc">真实分从高到低 ↓</option>
             <option value="asc">真实分从低到高 ↑</option>
@@ -3654,32 +3701,102 @@
           排序选地主/农民胜率时仅显该身份；进局后自动学习身份
         </div>
         <div style="display:flex;gap:6px;margin-top:8px;">
-          <button data-role="reload" style="flex:1;padding:4px 6px;border-radius:6px;border:1px solid #546e7a;background:#263238;color:#fff;cursor:pointer;">刷新数据</button>
-          <button data-role="probe" style="flex:1;padding:4px 6px;border-radius:6px;border:1px solid #546e7a;background:#263238;color:#fff;cursor:pointer;">复制节点诊断</button>
+          <button data-role="reload" style="flex:1;padding:${padBtn};border-radius:6px;border:1px solid #546e7a;background:#263238;color:#fff;cursor:pointer;">刷新数据</button>
+          <button data-role="probe" style="flex:1;padding:${padBtn};border-radius:6px;border:1px solid #546e7a;background:#263238;color:#fff;cursor:pointer;">复制节点诊断</button>
         </div>
       </div>
       <div data-page="pool" style="display:none;">
         <div data-role="poolSummary" style="font-size:11px;color:#cfd8dc;line-height:1.5;margin-bottom:6px;"></div>
-        <div data-role="poolTable" style="max-height:240px;overflow-y:auto;border:1px solid rgba(255,255,255,0.12);border-radius:6px;background:rgba(0,0,0,0.22);"></div>
+        <div data-role="poolTable" style="max-height:${isMobile ? '46vh' : '240px'};overflow-y:auto;border:1px solid rgba(255,255,255,0.12);border-radius:6px;background:rgba(0,0,0,0.22);"></div>
         <div style="display:flex;gap:6px;margin-top:8px;">
-          <button data-role="syncPool" style="flex:1;padding:4px 6px;border-radius:6px;border:1px solid #546e7a;background:#263238;color:#fff;cursor:pointer;">读取当前禁将池</button>
+          <button data-role="syncPool" style="flex:1;padding:${padBtn};border-radius:6px;border:1px solid #546e7a;background:#263238;color:#fff;cursor:pointer;">读取当前禁将池</button>
         </div>
       </div>
       <div data-page="opponents" style="display:none;">
         <div data-role="oppPlan" style="font-size:11px;color:#b0bec5;line-height:1.5;margin-bottom:6px;"></div>
         <div data-role="oppVerdict" style="margin-bottom:8px;"></div>
         <div data-role="oppCards" style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:8px;"></div>
-        <div data-role="oppRecent" style="max-height:170px;overflow-y:auto;border:1px solid rgba(255,255,255,0.12);border-radius:6px;background:rgba(0,0,0,0.22);padding:4px 6px;font-size:11px;"></div>
+        <div data-role="oppRecent" style="max-height:${isMobile ? '36vh' : '170px'};overflow-y:auto;border:1px solid rgba(255,255,255,0.12);border-radius:6px;background:rgba(0,0,0,0.22);padding:4px 6px;font-size:11px;"></div>
         <div style="display:flex;gap:6px;margin-top:8px;">
-          <button data-role="resetOpp" style="flex:1;padding:4px 6px;border-radius:6px;border:1px solid #546e7a;background:#263238;color:#fff;cursor:pointer;">手动清空本方案统计</button>
+          <button data-role="resetOpp" style="flex:1;padding:${padBtn};border-radius:6px;border:1px solid #546e7a;background:#263238;color:#fff;cursor:pointer;">手动清空本方案统计</button>
         </div>
       </div>
       <div data-role="toast" style="font-size:11px;color:#ffd54f;margin-top:6px;min-height:14px;"></div>
     `;
 
-    wrap.appendChild(panel);
-    wrap.appendChild(pill);
-    document.body.appendChild(wrap);
+    if (isMobile) {
+      document.body.appendChild(panel);
+      wrap.appendChild(pill);
+      document.body.appendChild(wrap);
+    } else {
+      wrap.appendChild(panel);
+      wrap.appendChild(pill);
+      document.body.appendChild(wrap);
+    }
+
+    function setPanelOpen(open) {
+      state.panelOpen = Boolean(open);
+      panel.style.display = state.panelOpen ? 'block' : 'none';
+      if (backdrop) backdrop.style.display = state.panelOpen ? 'block' : 'none';
+      if (isMobile) {
+        pill.style.opacity = state.panelOpen ? '0.96' : '0.82';
+      }
+    }
+
+    if (isMobile) {
+      const savedPos = safeGetJson(STORAGE_KEY_PILL_POS, null);
+      if (savedPos && Number.isFinite(savedPos.right) && Number.isFinite(savedPos.bottom)) {
+        const maxR = Math.max(8, (window.innerWidth || 800) - 96);
+        const maxB = Math.max(8, (window.innerHeight || 400) - 44);
+        wrap.style.right = `${Math.min(maxR, Math.max(8, savedPos.right))}px`;
+        wrap.style.bottom = `${Math.min(maxB, Math.max(8, savedPos.bottom))}px`;
+      }
+      let dragState = null;
+      let suppressClickUntil = 0;
+      pill.addEventListener('pointerdown', (e) => {
+        if (e.button !== undefined && e.button !== 0) return;
+        const rect = wrap.getBoundingClientRect();
+        dragState = {
+          id: e.pointerId,
+          startX: e.clientX,
+          startY: e.clientY,
+          origRight: Math.max(8, window.innerWidth - rect.right),
+          origBottom: Math.max(8, window.innerHeight - rect.bottom),
+          moved: false,
+        };
+        try { pill.setPointerCapture(e.pointerId); } catch (_) {}
+      });
+      pill.addEventListener('pointermove', (e) => {
+        if (!dragState || e.pointerId !== dragState.id) return;
+        const dx = e.clientX - dragState.startX;
+        const dy = e.clientY - dragState.startY;
+        if (!dragState.moved && Math.hypot(dx, dy) > 8) {
+          dragState.moved = true;
+        }
+        if (dragState.moved) {
+          const maxR = Math.max(8, window.innerWidth - pill.offsetWidth - 8);
+          const maxB = Math.max(8, window.innerHeight - pill.offsetHeight - 8);
+          const nextR = Math.min(maxR, Math.max(8, dragState.origRight - dx));
+          const nextB = Math.min(maxB, Math.max(8, dragState.origBottom - dy));
+          wrap.style.right = `${Math.round(nextR)}px`;
+          wrap.style.bottom = `${Math.round(nextB)}px`;
+        }
+      });
+      const endDrag = (e) => {
+        if (!dragState || (e.pointerId !== undefined && e.pointerId !== dragState.id)) return;
+        const wasMoved = dragState.moved;
+        dragState = null;
+        if (wasMoved) {
+          suppressClickUntil = Date.now() + 320;
+          const r = parseFloat(wrap.style.right) || 10;
+          const b = parseFloat(wrap.style.bottom) || 16;
+          safeSetJson(STORAGE_KEY_PILL_POS, { right: Math.round(r), bottom: Math.round(b) });
+        }
+      };
+      pill.addEventListener('pointerup', endDrag);
+      pill.addEventListener('pointercancel', endDrag);
+      pill._shouldSuppressClick = () => Date.now() < suppressClickUntil;
+    }
 
     const enabledEl = panel.querySelector('[data-role="enabled"]');
     const showWinrateEl = panel.querySelector('[data-role="showWinrate"]');
@@ -3726,13 +3843,15 @@
     }
 
     pill.addEventListener('click', () => {
-      state.panelOpen = !state.panelOpen;
-      panel.style.display = state.panelOpen ? 'block' : 'none';
+      if (typeof pill._shouldSuppressClick === 'function' && pill._shouldSuppressClick()) return;
+      setPanelOpen(!state.panelOpen);
     });
     panel.querySelector('[data-role="close"]').addEventListener('click', () => {
-      state.panelOpen = false;
-      panel.style.display = 'none';
+      setPanelOpen(false);
     });
+    if (backdrop) {
+      backdrop.addEventListener('click', () => setPanelOpen(false));
+    }
     enabledEl.addEventListener('change', () => {
       state.enabled = enabledEl.checked;
       safeSetBool(STORAGE_KEY_ENABLED, state.enabled);
