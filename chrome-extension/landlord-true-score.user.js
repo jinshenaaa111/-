@@ -2,7 +2,7 @@
 // @name         斗地主真实匹配分角标
 // @namespace    jinnangmiaoji.landlord-true-score
 // @author       沉沦
-// @version      1.1.40
+// @version      1.1.41
 // @updateURL    https://ghfast.top/https://raw.githubusercontent.com/jinshenaaa111/-/main/scripts/landlord-true-score.user.js
 // @downloadURL  https://ghfast.top/https://raw.githubusercontent.com/jinshenaaa111/-/main/scripts/landlord-true-score.user.js
 // @description  内置 2026年11月斗地主胜率表（支持切换普通班国护+ / 尖子班前500 / 普通班120+），展示真实匹配分、权重与胜率，支持排序、身份学习、将池分数权重统计与方案级对手均分统计
@@ -23,6 +23,7 @@
 
   const DB_NAME = 'jnd-stargazer-v1';
   const DB_STORE = 'state';
+  const CONFIG_SCORE_SOURCE = 'config:Config.sgs';
   const STORAGE_KEY_ENABLED = 'ddz_true_score_enabled';
   const STORAGE_KEY_ONLY_DIFF = 'ddz_true_score_only_diff';
   const STORAGE_KEY_SORT_MODE = 'ddz_true_score_sort_mode';
@@ -436,7 +437,7 @@
         state.lastError = '正在自动读取游戏配置…（如长时间未就绪可点一次「自助观星」或点刷新）';
       }
     } catch (err) {
-      state.lastError = String(err && err.message ? err.message : err);
+      if (state.byId.size === 0) state.lastError = String(err && err.message ? err.message : err);
     }
     updateControlPanel();
     return false;
@@ -669,55 +670,18 @@
     return { name: fullName, rawName };
   }
 
-  function buildLandlordRowsFromConfig(fightLordRows, athleticRows, nameTables) {
-    const athleticMap = new Map();
-    if (Array.isArray(athleticRows)) {
-      for (let i = 0; i < athleticRows.length; i++) {
-        const r = athleticRows[i];
-        if (!r || typeof r !== 'object') continue;
-        const id = Number(r.GeneralID ?? r.generalID ?? r.generalId ?? r.ID ?? r.id);
-        if (Number.isInteger(id) && id > 0) athleticMap.set(id, r);
-      }
-    }
+  function buildLandlordRowsFromConfig(fightLordRows, nameTables) {
+    if (!Array.isArray(fightLordRows) || fightLordRows.length === 0) return [];
     const out = [];
-    const seen = new Set();
-    if (Array.isArray(fightLordRows)) {
-      for (let i = 0; i < fightLordRows.length; i++) {
-        const r = fightLordRows[i];
-        if (!r || typeof r !== 'object') continue;
-        const id = Number(r.GeneralID ?? r.generalID ?? r.generalId ?? r.ID ?? r.id);
-        if (!Number.isInteger(id) || id <= 0) continue;
-        seen.add(id);
-        const ath = athleticMap.get(id);
-        const displayScore = toFiniteNum(r.GeneralScore ?? r.generalScore);
-        const matchScore1 = toFiniteNum(r.GeneralMatchScore ?? r.generalMatchScore);
-        const matchScore2 = ath ? toFiniteNum(ath.FightLandlordMatchScore ?? ath.fightLandlordMatchScore) : null;
-        const matchScore = matchScore2 ?? matchScore1 ?? displayScore;
-        if (matchScore === null) continue;
-        const flName = cleanConfigText(r.GeneralName ?? r.generalName ?? (ath && (ath.GeneralName ?? ath.generalName)) ?? '');
-        const sgInfo = resolveStargazerGeneralName(id, nameTables);
-        const canonicalName = sgInfo.name || flName;
-        const rawName = sgInfo.rawName || flName;
-        out.push({
-          id,
-          name: canonicalName,
-          rawName,
-          aliases: [rawName, canonicalName, flName].filter(Boolean).join(' '),
-          displayScore,
-          matchScore1,
-          matchScore2,
-          matchScore,
-          scoreDiffers: (matchScore1 !== null && matchScore2 !== null && matchScore1 !== matchScore2)
-            || (displayScore !== null && matchScore !== displayScore),
-        });
-      }
-    }
-    // 若仅有 AthleticGeneralConf（如 FightLandlordConfig 缺失），也兜底建表
-    for (const [id, ath] of athleticMap.entries()) {
-      if (seen.has(id)) continue;
-      const matchScore2 = toFiniteNum(ath.FightLandlordMatchScore ?? ath.fightLandlordMatchScore);
-      if (matchScore2 === null) continue;
-      const flName = cleanConfigText(ath.GeneralName ?? ath.generalName ?? '');
+    for (const r of fightLordRows) {
+      if (!r || typeof r !== 'object') continue;
+      const id = Number(r.GeneralID ?? r.generalID ?? r.generalId ?? r.ID ?? r.id);
+      if (!Number.isInteger(id) || id <= 0) continue;
+      const displayScore = toFiniteNum(r.GeneralScore ?? r.generalScore);
+      const matchScore1 = toFiniteNum(r.GeneralMatchScore ?? r.generalMatchScore);
+      const matchScore = matchScore1 ?? displayScore;
+      if (matchScore === null) continue;
+      const flName = cleanConfigText(r.GeneralName ?? r.generalName ?? '');
       const sgInfo = resolveStargazerGeneralName(id, nameTables);
       const canonicalName = sgInfo.name || flName;
       const rawName = sgInfo.rawName || flName;
@@ -726,11 +690,10 @@
         name: canonicalName,
         rawName,
         aliases: [rawName, canonicalName, flName].filter(Boolean).join(' '),
-        displayScore: null,
-        matchScore1: null,
-        matchScore2,
-        matchScore: matchScore2,
-        scoreDiffers: false,
+        displayScore,
+        matchScore1,
+        matchScore,
+        scoreDiffers: displayScore !== null && matchScore !== displayScore,
       });
     }
     return out;
@@ -774,8 +737,8 @@
       const rows = (parsed && (parsed.AthleticGeneralConf || parsed.athleticGeneralConf)) || [];
       const count = parseAthleticProbRows(rows);
 
-      // 直连兜底：若观星缓存中还没有斗地主真分，直接用同一次 Config.sgs 按观星同款规则解析真实匹配分与完整武将名（含 SP/界SP/NamePrefix/ItemName）
-      if (state.byId.size === 0 || force) {
+      // 专表和权重取自同一份游戏配置；无法读取专表时保留观星快照。
+      if (state.byId.size === 0 || state.sourceKey === CONFIG_SCORE_SOURCE) {
         try {
           const [flRows, generalConfRows, itemConfRows, characterRows] = await Promise.all([
             tryDecodeZipTable(zipBytes, 'FightLandlordConfig.sgs', ctr, ['GameFightLord2022GeneralConf', 'gameFightLord2022GeneralConf']),
@@ -784,11 +747,11 @@
             tryDecodeZipTable(zipBytes, 'GeneralCards.sgs', ctr, ['Character', 'character']),
           ]);
           const nameTables = buildGeneralNameTablesFromConfig(generalConfRows, itemConfRows, characterRows);
-          const directRows = buildLandlordRowsFromConfig(flRows, rows, nameTables);
-          if (directRows.length > 0 && (state.byId.size === 0 || state.sourceKey === 'config:Config.sgs')) {
+          const directRows = buildLandlordRowsFromConfig(flRows, nameTables);
+          if (directRows.length > 0 && (state.byId.size === 0 || state.sourceKey === CONFIG_SCORE_SOURCE)) {
             indexLandlordRows(directRows);
             state.loadedAt = Date.now();
-            state.sourceKey = 'config:Config.sgs';
+            state.sourceKey = CONFIG_SCORE_SOURCE;
             state.lastError = '';
           }
         } catch (_) {}
@@ -1657,9 +1620,8 @@
       const item = arr[i];
       const gid = getItemGeneralId(item);
       if (!gid || seenGids.has(gid)) continue;
+      if (!isGeneralItemOwned(item, haveByData)) continue;
       seenGids.add(gid);
-      const owned = isGeneralItemOwned(item, haveByData);
-      if (!owned) continue;
       ownedIds.push(gid);
       const uiNode = uiByData.get(item);
       const banned = isItemBannedInPanel(item, selSet) || Boolean(uiNode && uiNode.selected === true);
@@ -1724,10 +1686,11 @@
       const gid = snapshot.enabledIds[i];
       const entry = state.byId.get(gid);
       const probRec = state.probById.get(gid);
-      const score = entry && Number.isFinite(Number(entry.matchScore)) ? Number(entry.matchScore) : null;
+      const score = entry?.matchScore;
+      if (!Number.isFinite(score) || score <= 0) continue;
       const prob = probRec && Number.isFinite(Number(probRec.prob)) && Number(probRec.prob) > 0 ? Number(probRec.prob) : 0;
 
-      const key = score !== null ? String(score) : 'unknown';
+      const key = String(score);
       let bucket = bucketMap.get(key);
       if (!bucket) {
         bucket = { score, count: 0, weightSum: 0, probKnownCount: 0 };
@@ -1735,25 +1698,18 @@
       }
       bucket.count++;
       totalCount++;
-      if (score !== null) {
-        totalScoreSum += score;
-        scoredCount++;
-      }
+      totalScoreSum += score;
+      scoredCount++;
       if (prob > 0) {
         bucket.weightSum += prob;
         bucket.probKnownCount++;
         totalWeight += prob;
         probKnownTotal++;
-        if (score !== null) weightedScoreSum += score * prob;
+        weightedScoreSum += score * prob;
       }
     }
 
-    const rows = Array.from(bucketMap.values()).sort((a, b) => {
-      if (a.score === null && b.score === null) return 0;
-      if (a.score === null) return 1;
-      if (b.score === null) return -1;
-      return b.score - a.score;
-    });
+    const rows = Array.from(bucketMap.values()).sort((a, b) => b.score - a.score);
 
     return {
       rows,
@@ -3051,7 +3007,7 @@
   }
 
   function isGeneralItemOwned(item, haveByData = null) {
-    if (!item || typeof item !== 'object') return true;
+    if (!item || typeof item !== 'object') return haveByData?.get(item) === true;
     // 0. 优先读取 GeneralCard 原型 getter：IsSelfGeneral / IsForeverSelf（与 NewFightLordPoolItemUI.haveFlag 一致，覆盖全列表未渲染项）
     try {
       if (typeof item.IsSelfGeneral === 'boolean') return item.IsSelfGeneral;
@@ -3079,11 +3035,8 @@
     try {
       if (typeof item.isSelfGeneral === 'boolean') return item.isSelfGeneral;
     } catch (_) {}
-    // 5. 兜底：若搜索名含“体验”且未命中以上拥有标记，视为未拥有
-    try {
-      if (typeof item.searchkey === 'string' && /体验/.test(item.searchkey)) return false;
-    } catch (_) {}
-    return true;
+    // 没有明确的拥有或可用标记时，不计入已拥有。
+    return false;
   }
 
   function buildPanelHaveLookup(flatPanel) {
@@ -3718,6 +3671,7 @@
     return {
       ok: true,
       scoresLoaded: state.byId.size,
+      scoreSource: state.sourceKey,
       probLoaded: state.probById.size,
       probError: state.probError,
       hasCtrDecoder: !!findCtrDecoder(),
@@ -4077,11 +4031,11 @@
     });
     panel.querySelector('[data-role="reload"]').addEventListener('click', async () => {
       toastEl.textContent = '正在重新读取观星缓存、胜率与斗地主权重…';
-      const [ok] = await Promise.all([loadLandlordScores(), loadFightLandlordProb(true)]);
+      await Promise.all([loadLandlordScores(), loadFightLandlordProb(true)]);
       loadWinrateData();
-      toastEl.textContent = ok
+      toastEl.textContent = state.byId.size > 0
         ? `真分 ${state.byId.size} 将，权重 ${state.probById.size} 将，胜率 ${state.winrateById.size} 将`
-        : `权重 ${state.probById.size} 将（观星缓存未就绪，请先点「自助观星」）`;
+        : `权重 ${state.probById.size} 将（尚未读到斗地主专表或观星快照）`;
       scanAndAttach();
       updateControlPanel();
     });

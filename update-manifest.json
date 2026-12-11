@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "publishedAt": "2026-12-09T08:12:43.714Z",
+  "publishedAt": "2026-12-11T18:48:42.449Z",
   "components": {
     "landlord-true-score": {
-      "version": "1.1.40",
+      "version": "1.1.41",
       "url": "https://ghfast.top/https://raw.githubusercontent.com/jinshenaaa111/-/main/scripts/landlord-true-score.user.js",
       "fallbackUrls": [
         "https://cdn.jsdelivr.net/gh/jinshenaaa111/-@main/scripts/landlord-true-score.user.js",
         "https://raw.githubusercontent.com/jinshenaaa111/-/main/scripts/landlord-true-score.user.js"
       ],
-      "sha256": "6c14584c2f9170f8554df6145fb22b95eda1bdbdf1f1eb1bce93e2f7592b4f68",
-      "bytes": 272425
+      "sha256": "64770a0de3d7fe3bc981ac403e7b485b145957ab53fc3ad27b1e42e827435417",
+      "bytes": 270344
     }
   }
 }
