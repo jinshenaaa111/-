@@ -345,11 +345,9 @@
       const id = Number(r.id);
       const displayScore = r.displayScore != null && Number.isFinite(Number(r.displayScore)) ? Number(r.displayScore) : null;
       const matchScore1 = r.matchScore1 != null && Number.isFinite(Number(r.matchScore1)) ? Number(r.matchScore1) : null;
-      const matchScore2 = r.matchScore2 != null && Number.isFinite(Number(r.matchScore2)) ? Number(r.matchScore2) : null;
-      const matchScore = r.matchScore != null && Number.isFinite(Number(r.matchScore))
-        ? Number(r.matchScore)
-        : (matchScore2 ?? matchScore1);
-      if (!Number.isFinite(id) || id <= 0 || matchScore === null) continue;
+      const matchScore2 = toFiniteNum(r.matchScore2);
+      if (!Number.isFinite(id) || id <= 0 || !(matchScore2 > 0)) continue;
+      const matchScore = matchScore2;
       const { canonicalName, rawName, altNames } = extractCanonicalAndRawNames(r);
       const entry = {
         id,
@@ -424,8 +422,8 @@
           let decoded = null;
           try { decoded = await decodeSnapshotValue(cand); } catch (_) { continue; }
           const rows = findLandlordArray(decoded);
-          if (rows && rows.length > 0) {
-            indexLandlordRows(rows);
+          if (rows && rows.some(row => row && Number(row.id) > 0 && toFiniteNum(row.matchScore2) > 0)) {
+            indexLandlordRows(rows.filter(Boolean));
             state.loadedAt = Date.now();
             state.sourceKey = item.key;
             updateControlPanel();
@@ -670,8 +668,15 @@
     return { name: fullName, rawName };
   }
 
-  function buildLandlordRowsFromConfig(fightLordRows, nameTables) {
-    if (!Array.isArray(fightLordRows) || fightLordRows.length === 0) return [];
+  function buildLandlordRowsFromConfig(fightLordRows, athleticRows, nameTables) {
+    if (!Array.isArray(fightLordRows) || !Array.isArray(athleticRows)) return [];
+    const scoresById = new Map();
+    for (const row of athleticRows) {
+      if (!row) continue;
+      const id = Number(row.GeneralID ?? row.generalID ?? row.generalId ?? row.ID ?? row.id);
+      const score = toFiniteNum(row.FightLandlordMatchScore ?? row.fightLandlordMatchScore);
+      if (score > 0) scoresById.set(id, score);
+    }
     const out = [];
     for (const r of fightLordRows) {
       if (!r || typeof r !== 'object') continue;
@@ -679,8 +684,8 @@
       if (!Number.isInteger(id) || id <= 0) continue;
       const displayScore = toFiniteNum(r.GeneralScore ?? r.generalScore);
       const matchScore1 = toFiniteNum(r.GeneralMatchScore ?? r.generalMatchScore);
-      const matchScore = matchScore1 ?? displayScore;
-      if (matchScore === null) continue;
+      const matchScore = scoresById.get(id);
+      if (matchScore === undefined) continue;
       const flName = cleanConfigText(r.GeneralName ?? r.generalName ?? '');
       const sgInfo = resolveStargazerGeneralName(id, nameTables);
       const canonicalName = sgInfo.name || flName;
@@ -692,6 +697,7 @@
         aliases: [rawName, canonicalName, flName].filter(Boolean).join(' '),
         displayScore,
         matchScore1,
+        matchScore2: matchScore,
         matchScore,
         scoreDiffers: displayScore !== null && matchScore !== displayScore,
       });
@@ -747,7 +753,7 @@
             tryDecodeZipTable(zipBytes, 'GeneralCards.sgs', ctr, ['Character', 'character']),
           ]);
           const nameTables = buildGeneralNameTablesFromConfig(generalConfRows, itemConfRows, characterRows);
-          const directRows = buildLandlordRowsFromConfig(flRows, nameTables);
+          const directRows = buildLandlordRowsFromConfig(flRows, rows, nameTables);
           if (directRows.length > 0 && (state.byId.size === 0 || state.sourceKey === CONFIG_SCORE_SOURCE)) {
             indexLandlordRows(directRows);
             state.loadedAt = Date.now();
